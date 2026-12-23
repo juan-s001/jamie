@@ -11,17 +11,17 @@ Instead of splitting offensive testing, defensive operations, and software quali
 - **Red Team** — Adversarial strategy (MITRE ATT&CK), exploit chaining, and recon tool orchestration.
 - **Pen Tester** — Sandboxed hypothesis validation, predeclared oracle execution, and original/variant exploit replay.
 - **Blue Team** — Detection-as-Code (Sigma/Falco), telemetry gap analysis, and containment proposals (behind CP-5).
-- **Security Engineer** — SAST/SCA/secrets triage, root-cause analysis, and remediation specs.
-- **SWE Agent** — Minimal patch implementation in isolated git worktrees (never edits tests).
-- **Test Engineer** — Sole author of security regression, unit, negative, and fuzz tests, plus mutation/flake checks.
+- **Security Engineer** — SAST/SCA/secrets triage, Python `ast` route/authz inventory, root-cause analysis, and remediation specs.
+- **SWE Agent** — Minimal patch implementation in isolated git worktrees (hard-denied from editing tests or test/build configs).
+- **Test Engineer** — Sole author of security regression, unit, negative, and fuzz tests, plus diff-scoped mutation/flake checks.
 - **Quality Engineer** — Lint, type, complexity, coverage, compatibility, and performance gates.
-- **Reviewer Engineer** *(advisory)* — Independent adversarial review for bypasses, side effects, and scope discipline.
+- **Reviewer Engineer** *(advisory)* — Independent adversarial review for bypasses, side effects, and scope discipline (invoked post-replay, max 1 rework loop).
 
 ## Documentation
 
-- [**Architecture & Design Document (v0.6)**](docs/DESIGN.md) — Python 3.12+ stdlib-first minimal-dependency spec (2 core packages), RACI & glossary, Finding state machine, predeclared Oracle Contracts, security/threat model of Jamie itself, Human Decision Checkpoints, Linux/macOS/Windows requirements & minimum-model matrix, lab spec, evaluation metrics, and phased roadmap.
+- [**Architecture & Design Document (v1.0)**](docs/DESIGN.md) — Complete Phase 1 design baseline: Python 3.12+ stdlib-first minimal-dependency spec (2 core packages), RACI & glossary, Finding state machine, predeclared Oracle Contracts, Jamie threat model, Human Decision Checkpoints, Linux/macOS/Windows requirements & minimum-model matrix, SQLite/`roe.yaml`/`models.yaml` contracts, lab spec, evaluation metrics, and phased roadmap.
 - [**Ecosystem Analysis**](docs/ECOSYSTEM_ANALYSIS.md) — Architectural review of open-source security AI agent repositories and the design patterns adopted into Jamie.
 
 ## Status
 
-**Design v0.6 — ready for Phase 1** (Python 3.12+ stdlib-first; cross-platform: Linux, macOS, Windows WSL2; lab MVP scaffolding next).
+**Design v1.0 — Design Baseline (Ready for Phase 1)** (Python 3.12+ stdlib-first; cross-platform: Linux, macOS, Windows WSL2).
