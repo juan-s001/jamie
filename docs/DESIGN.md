@@ -1,307 +1,467 @@
 # Jamie — Autonomous Active Defense & Hardening Swarm (Design Document)
 
 > **Project**: **Jamie** (`jamie`)  
+> **Version**: v0.3 — *Under review* (incorporates independent adversarial review, see [Changelog](#changelog))  
 > **Category**: Model-Agnostic, Closed-Loop Active Defense & Hardening Swarm  
 > **Scope**: Software, System Architecture, Infrastructure-as-Code, and Runtime Detection/Response
 
 ---
 
-## 1. Vision & Core Principles
+## 1. Vision, Principles & Non-Goals
 
-Most security AI tools split into two disconnected worlds: **offensive pentest agents** that find bugs (occasionally suggesting patches) and **isolated SOC/Blue Team bots** that triage alerts.
+Most security AI tools split into two disconnected worlds: **offensive pentest agents** that find bugs and **isolated SOC/Blue Team bots** that triage alerts. Jamie unifies offense, defense, software engineering, and quality assurance into one **closed loop**. Given a repository, architecture/IaC, staged service, or alert stream, a swarm of specialist agents:
 
-This system unifies both into a single **runnable, model-agnostic, closed-loop Active Defense & Hardening Swarm**. Given a software repository, system architecture/IaC, staged service, or runtime alert stream, a coordinated swarm of specialist agents continuously:
 1. **Models** the attack surface, trust boundaries, and architecture risks.
-2. **Attacks & Proves** real exploit chains using deterministic, non-LLM verification oracles.
-3. **Defends & Detects** by authoring and validating Detection-as-Code rules and containment playbooks.
-4. **Remediates & Hardens** by writing idiomatic code/IaC patches, regression tests, and architectural ADRs—then re-verifies that the exploit is blocked and telemetry fires.
+2. **Attacks & Proves** exploit chains using deterministic, non-LLM verification oracles.
+3. **Defends & Detects** by authoring and validating Detection-as-Code rules.
+4. **Remediates & Hardens** with patches, independently authored tests, quality gates, and ADRs—then re-verifies that the original exploit *and variants* are blocked.
 
-### Non-Negotiable Design Principles
-- **Model-Agnostic & Sovereign-First**: Any agent can run on any cloud LLM (Gemini, Claude, OpenAI, Bedrock, OpenRouter) or fully local/air-gapped models (Ollama, vLLM, LM Studio) with automatic secret redaction and provider-safeguard fallbacks.
-- **Deterministic Proof Over LLM Opinion**: "No oracle proof, no verified finding." Exploits, patches, and detection rules are verified by deterministic non-LLM oracles—never self-certified by an agent.
-- **Stigmergic Swarm, Not a Rigid Pipeline**: Agents coordinate reactively through a typed, priority-weighted Blackboard so attack chains and defensive responses emerge concurrently.
-- **Defense-in-Depth Guardrails**: Rules of Engagement (RoE), egress controls, container brokering, privilege separation, and prompt-injection isolation are enforced *outside* the LLM.
-- **Deployable Everywhere**: Runs as a local CLI/Docker stack, a diff-scoped CI/CD gate (SARIF 2.1.0), an MCP server driven by coding agents, or a persistent event-driven active-defense service.
+### Design Principles
+- **Model-Agnostic & Sovereign-First** — any agent can run on cloud or local models; sensitive data is irreversibly redacted before leaving the host.
+- **Deterministic Proof Over LLM Opinion** — "No oracle proof, no verified finding." Pass conditions are **declared before execution** from a fixed predicate library; agents never author their own success criteria.
+- **Untrusted Data Never Holds Privilege** — agents that read attacker-controllable content (target code, HTTP bodies, logs) cannot invoke high-privilege tools or flip gates.
+- **Policy Outside the LLM** — scope, egress, sandboxing, budgets, and checkpoints are enforced deterministically by infrastructure.
+- **Humans Decide Risk** — configurable Human Decision Checkpoints govern intrusive, irreversible, or ambiguous decisions; timeouts never auto-approve.
+
+### Non-Goals (v1)
+- Testing **production** systems or third-party assets without signed authorization.
+- **Autonomous live containment** (Tier 3) — deferred to Phase 3+, always behind CP-5.
+- Evading model-provider safety controls.
+- Replacing human pentesters, code reviewers, or incident commanders.
 
 ---
 
 ## 2. High-Level System Architecture
 
+Jamie consists of **1 Orchestrator + 9 specialist agents** (10 total).
+
 ```mermaid
 flowchart TD
-    Triggers["Triggers: CLI · CI/CD PR · SIEM Alert · Inbound MCP · --lab"] --> Orch["Mission Orchestrator & Scheduler"]
-    RoE["RoE Policy Engine & Privilege Guard"] -.->|"Enforces scope & Tier 0-3"| Orch
-    RoE -.->|"Fail-closed validation"| ToolGW["Tool & MCP Gateway"]
-    HITL["Human Decision Checkpoints (CP-1..CP-6 · Pause/Resume)"] <-->|"Approvals, guidance & risk sign-off"| Orch
+    Triggers["Triggers: CLI · CI/CD PR · SIEM Alert · Inbound MCP · --lab"] --> Orch["Orchestrator (State Machine + Scheduler)"]
+    RoE["RoE Policy Engine + Signed Authorization"] -.->|"Scope, tiers, budgets"| Orch
+    HITL["Human Decision Checkpoints (CP-1..CP-6)"] <-->|"Authenticated approvals"| Orch
 
-    subgraph Swarm["Stigmergic Security & Engineering Agent Swarm"]
+    subgraph Swarm["Specialist Agents (9)"]
         direction TB
-        subgraph SecOff["Discovery & Offense"]
+        subgraph Off["Discovery & Offense"]
             SysEng["Security Systems Eng"]
             Red["Red Team"]
             Pen["Pen Tester"]
         end
-        subgraph SecDef["Defense & Remediation"]
+        subgraph Def["Defense & Remediation"]
             Blue["Blue Team"]
             SecEng["Security Engineer"]
             SWE["SWE Agent"]
         end
-        subgraph Assurance["Quality, Testing & Review"]
+        subgraph QA["Assurance"]
             TestEng["Test Engineer"]
             QE["Quality Engineer"]
-            Reviewer["Reviewer Engineer"]
+            Reviewer["Reviewer Engineer (advisory)"]
         end
     end
 
-    Orch <-->|"Lifecycle, budgets & checkpoints"| Swarm
-    Monitor["Execution Monitor (Mentor) & AST Compactor"] -.->|"Breaks loops & bounds context"| Swarm
-    Swarm <-->|"Typed artifacts + trigger predicates"| BB[("Stigmergic Blackboard & Attack-Surface Graph")]
+    Orch <-->|"Leased tasks"| Swarm
+    Swarm <-->|"Versioned events"| BB[("Event-Sourced Blackboard")]
+    Monitor["Execution Monitor + Context Compactor"] -.-> Swarm
 
-    Swarm -->|"Capability profiles"| Router["Model-Agnostic Router + Secret Scrubber"]
-    Router --> LLMs["Cloud / Local LLMs (Gemini, Claude, OpenAI, Ollama, vLLM)"]
+    Swarm -->|"Capability profiles"| Router["Model Router + Irreversible Redactor"]
+    Router --> LLMs["Cloud / Local LLMs"]
+    Vault[("Per-Mission Secrets Vault")] -.->|"Sink-scoped injection only"| ToolGW
 
-    Swarm -->|"Scoped tool calls"| ToolGW
-    ToolGW --> Broker["Filtering Docker Broker (Pinned Sandbox Images)"]
-    ToolGW --> Oracles["Non-LLM Verification Oracles (Exploit · Test · Quality · Detection · IaC)"]
-    ToolGW --> OutMCP["Outbound MCP & Vendor-Neutral Adapters (SIEM · EDR · Git · Scanners)"]
+    Swarm -->|"Typed tool calls"| ToolGW["Tool & MCP Gateway"]
+    RoE -.->|"Fail-closed validation"| ToolGW
+    ToolGW --> Broker["Hardened Sandbox Broker"]
+    Broker --> Egress["Egress Proxy / Firewall (resolved-IP allowlist)"]
+    ToolGW --> Oracles["Verification Oracles"]
+    ToolGW --> Adapters["Vendor-Neutral Adapters (SIEM · EDR · SCM · Scanners)"]
 
-    BB --> Outputs["Deliverables: PRs · SARIF 2.1.0 · Sigma/Falco Rules · ADRs · Audit Ledger"]
+    BB --> Ledger[("Hash-Chained Audit Ledger")]
+    BB --> Outputs["PRs · SARIF 2.1.0 · Detection Rules · ADRs · Reports"]
 ```
 
 ---
 
-## 3. Agent Roster & Trigger Predicates
+## 3. Agent Roster, Responsibilities & Glossary
 
-Each agent is declaratively defined (YAML + prompt + scoped tool allowlist + model capability profile) and wakes up when matching Blackboard predicates are satisfied.
+### 3.1 Agent Roster
+| Agent | Mandate | Wakes On | Primary Outputs | Model Profile | Reads Untrusted Data? |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Orchestrator** | Runs the Finding state machine, leases tasks, enforces budgets, reconciles duplicates, raises checkpoints | Mission start, state transitions, budget events | `MissionPlan`, `CheckpointRequest`, reports, SARIF | `fast_structured` | No (summaries only) |
+| **Security Systems Engineer** | STRIDE threat modeling, trust boundaries, IaC/IAM/network hardening | New `Asset`, IaC change, architectural root cause | `ThreatModel`, `AttackSurfaceNode`, `HardeningADR` | `deep_reasoning` | Yes |
+| **Red Team** | Adversarial strategy (MITRE ATT&CK), chaining, **and orchestrating recon tools** | `ThreatModel`, new `Asset` / `Credential` | `AttackPath`, `Hypothesis` (with predeclared oracle) | `deep_reasoning` | Yes |
+| **Pen Tester** | Executes approved hypotheses in sandbox; exploit & variant replay | Leased `Hypothesis`, `PatchCandidate` | `ExploitAttempt`, PoC artifact | `code_precision` | Yes |
+| **Blue Team** | Detection-as-Code (Sigma/Falco), telemetry gap analysis, containment proposals | `VerifiedFinding`, SIEM alert | `DetectionRule`, `ContainmentProposal` | `fast_structured` | Yes |
+| **Security Engineer** | SAST/SCA/secrets triage, root-cause analysis, remediation specs | New repo, `VerifiedFinding`, CVE/SBOM event | `Candidate`, `RemediationSpec` | `code_precision` | Yes |
+| **SWE Agent** | Implements minimal patch in an isolated worktree; **never edits tests** | `RemediationSpec` (ready), `ChangeRequest` | `PatchCandidate` | `code_precision` | Yes |
+| **Test Engineer** | **Sole author of tests**: security regression, unit, negative, fuzz; mutation testing | `RemediationSpec` (ready) | `TestSuitePatch` | `code_precision` | Yes |
+| **Quality Engineer** | Configures and interprets lint/type/complexity/perf/compat gates | `PatchCandidate` with green tests | `QualityReport` | `fast_structured` | Yes |
+| **Reviewer Engineer** | **Advisory** adversarial review for bypasses, side effects, scope creep | `PatchCandidate` passing gates, `DetectionRule`, `HardeningADR` | `ReviewNote` (advisory) | `deep_reasoning` | Yes |
 
-| Agent | Mandate | Wakes On (Blackboard Predicates) | Primary Outputs | Default Model Profile |
+> [!IMPORTANT]
+> **The Reviewer is never a sole gate.** Because it reads attacker-controllable code, its output is advisory. Promotion requires oracle passes **and** (Reviewer concurrence **or** human approval).
+
+### 3.2 RACI (selected responsibilities)
+| Activity | Responsible | Accountable | Consulted | Informed |
 | :--- | :--- | :--- | :--- | :--- |
-| **Orchestrator (Mission Lead)** | Loads `roe.yaml`, initializes targets, manages budgets, reconciles duplicates, coordinates Human Checkpoints | Mission start, checkpoint trigger, escalation, budget threshold | `MissionPlan`, reconciled queues, checkpoint briefs, final reports & SARIF | `fast_structured` |
-| **Security Systems Engineer** | Threat modeling (STRIDE), trust-boundary & data-flow mapping, IaC/K8s/IAM/network hardening | New `TargetAsset`, repo/IaC change, `VerifiedFinding` with architectural root cause | `ThreatModel`, `AttackSurfaceNode`, `HardeningADR`, IaC policy findings | `deep_reasoning` |
-| **Red Team Agent** | Adversarial strategy (MITRE ATT&CK), chaining low-severity issues into full attack paths, evasion testing | Updated `ThreatModel`, new `Asset` / `Credential` / `Finding` | Prioritized `AttackPath`, `Hypothesis`, evasion scenarios | `deep_reasoning` |
-| **Pen Test Agent** | Technical validation, sandboxed PoC development, API/authz/browser/fuzz testing, post-patch replay | Queued `Hypothesis`, `Patch` ready for re-verification | `VerificationProof` (via Exploit Oracle), reproducible PoC | `code_precision` |
-| **Blue Team Agent** | Detection engineering (Sigma, Falco, Wazuh, SIEM queries), telemetry gap analysis, active containment playbooks | `AttackPath`, `VerifiedFinding`, live SIEM alert | `DetectionRule`, `ContainmentPlaybook`, telemetry coverage matrix | `fast_structured` / `deep_reasoning` |
-| **Security Engineer** | AppSec code/dependency/crypto/secrets analysis, SAST/SCA triage, root-cause remediation specs | New source repo, `VerifiedFinding`, new CVE/SBOM alert | Prioritized `Finding` (CWE/OWASP/CVSS), `RemediationSpec` | `code_precision` |
-| **SWE Agent** | Idiomatic patch implementation, refactoring vulnerable patterns, build execution in isolated git worktree | Approved `RemediationSpec`, `ReviewFeedback`, failing test feedback | `Patch` (diff/branch) | `code_precision` |
-| **Test Engineer** | Authors deterministic security regression, unit, integration, fuzz, and negative/edge-case tests; enforces coverage & non-flakiness | `RemediationSpec`, `CandidatePatch` | `TestSuitePatch`, coverage delta, deterministic test verification | `code_precision` |
-| **Quality Engineer** | Evaluates maintainability, complexity, lint/type gates, performance/latency regressions, backwards compatibility, and release readiness | `CandidatePatch` with green tests, IaC/config diffs | `QualityReport` (pass/fail gates, perf/complexity/debt checks) | `fast_structured` |
-| **Reviewer Engineer** | Independent adversarial code, IaC, and detection-rule reviewer; checks for fix bypasses, unintended side effects, scope creep, and repo conventions | `CandidatePatch` passing Test & Quality gates, `DetectionRule`, `HardeningADR` | `ReviewVerdict` (`APPROVED` / `CHANGES_REQUESTED`), inline review comments | `deep_reasoning` |
+| Recon tool execution | Red Team (via Tool Gateway) | Orchestrator | SysEng | Pen Tester |
+| Oracle predicate selection | Red Team / SecEng (from fixed library) | Orchestrator (validates) | Pen Tester | Human (CP-2) |
+| Exploit execution | Pen Tester | Orchestrator | — | Blue Team |
+| Writing tests | **Test Engineer only** | Orchestrator | SecEng | SWE |
+| Writing patches | **SWE only** | Orchestrator | SecEng, Test Eng | Reviewer |
+| Promoting a patch | Oracles + (Reviewer or Human) | Human (CP-4) | Quality Eng | All |
+| Containment | Blue Team (proposes) | **Human (CP-5)** | Red Team | Orchestrator |
 
-> [!TIP]
-> **Declarative Extensibility**: Additional specialists (*Cloud IAM Auditor*, *Supply Chain / SBOM Analyst*, *Cryptography Reviewer*, *Compliance Mapper*) drop in as YAML configs with their own trigger predicates and tool allowlists—no orchestrator rewrites needed.
+### 3.3 Canonical Artifact Glossary
+| Artifact | Meaning |
+| :--- | :--- |
+| `Asset` | In-scope target component (repo, service, endpoint, host, IaC resource) |
+| `Credential` | Fixture identity or discovered secret reference (never plaintext on the Blackboard) |
+| `Candidate` | Unverified potential weakness from static/dynamic analysis |
+| `Hypothesis` | A Candidate with an attack plan and a **predeclared `OracleContract`** |
+| `ExploitAttempt` | One sandboxed execution of a Hypothesis with captured evidence |
+| `VerifiedFinding` | A Finding whose OracleContract passed |
+| `RemediationSpec` | Root cause, fix strategy, constraints; `ready` once CP-3 passes or is not required |
+| `TestSuitePatch` | Tests authored by Test Engineer (must fail on unpatched code) |
+| `PatchCandidate` | SWE diff in an isolated worktree |
+| `QualityReport` / `ReviewNote` | Quality gate results / advisory review |
+| `DetectionRule` | Sigma/Falco rule with replay evidence |
+| `HardeningADR` | Architecture decision record with IaC diff |
+| `CheckpointRequest` / `HumanDecision` | Checkpoint brief / authenticated human response |
 
 ---
 
-## 4. Stigmergic Blackboard & Closed-Loop Workflow
+## 4. Blackboard, Finding Lifecycle & Concurrency
 
-### Dual-Track Recon + Reconciliation
-To combine white-box depth with black-box realism:
-1. **Track A (Static & Architectural)**: Security Systems Engineer + Security Engineer map architecture, trust boundaries, IaC, data flows, SAST/SCA, and secrets.
-2. **Track B (Dynamic & Runtime)**: Recon tools + Red Team probe exposed interfaces, API contracts (OpenAPI/GraphQL/Postman), and runtime behavior.
-3. **Finding Reconciliation**: Both tracks merge onto the Blackboard, deduplicating by `(asset, root_cause, CWE)` before dispatching to exploitation and defense.
-
-### Pheromone Priority & Decay
-- Every Blackboard node (`Hypothesis`, `AttackPath`, `Finding`) carries a **priority weight** boosted by corroborating evidence (e.g., reachable endpoint + high-value asset + known CVE) and **decays over time** or after failed attempts so dead-end paths terminate automatically.
-
-### The Closed-Loop Active Defense Cycle
+### 4.1 Finding State Machine
+Every transition has a guard: **(O)** oracle result, **(H)** human decision, or **(P)** policy/budget.
 
 ```mermaid
+stateDiagram-v2
+    [*] --> CANDIDATE
+    CANDIDATE --> HYPOTHESIS: OracleContract attached (P)
+    CANDIDATE --> REJECTED: Dedup / out of scope (P)
+    HYPOTHESIS --> WAITING_HUMAN: CP-2 required (P)
+    WAITING_HUMAN --> HYPOTHESIS: APPROVE (H)
+    WAITING_HUMAN --> REJECTED: ABORT (H)
+    HYPOTHESIS --> VERIFIED: Exploit oracle pass (O)
+    HYPOTHESIS --> REJECTED: Oracle fail after retries (O/P)
+    HYPOTHESIS --> NEEDS_HUMAN: No oracle available (P)
+    NEEDS_HUMAN --> VERIFIED: Human confirms (H)
+    NEEDS_HUMAN --> REJECTED: Human rejects (H)
+    VERIFIED --> REMEDIATING: RemediationSpec ready (P/H via CP-3)
+    VERIFIED --> ACCEPTED_RISK: ACCEPT_RISK (H)
+    REMEDIATING --> PATCH_CANDIDATE: Tests fail pre / pass post + quality gates (O)
+    REMEDIATING --> ESCALATED: Retry budget exhausted (P, CP-6)
+    PATCH_CANDIDATE --> REMEDIATING: Change requested (Reviewer or H)
+    PATCH_CANDIDATE --> REPLAY_BLOCKED: Original + variant exploits blocked (O)
+    REPLAY_BLOCKED --> AWAITING_APPROVAL: CP-4 raised (P)
+    AWAITING_APPROVAL --> CLOSED: APPROVE -> PR pushed (H)
+    AWAITING_APPROVAL --> REMEDIATING: REQUEST_CHANGES (H)
+    ESCALATED --> REMEDIATING: APPROVE_WITH_GUIDANCE (H)
+    ESCALATED --> ACCEPTED_RISK: ACCEPT_RISK (H)
+    CLOSED --> [*]
+    ACCEPTED_RISK --> [*]
+    REJECTED --> [*]
+```
+
+### 4.2 Concurrency & Coordination Semantics
+- **Event-sourced Blackboard**: all mutations are append-only events with **optimistic versioning**; current state is a projection. Phase 1 uses a deterministic queue; Phase 2 adds stigmergic priority/decay.
+- **Leased tasks**: agents claim work with a lease (TTL + heartbeat); expired leases return to the queue. Handlers are **idempotent**.
+- **Canonical dedup key**: `(asset_id, sink_symbol, file_path, CWE)`—derived from tool output (e.g., Semgrep/CodeQL sink), not LLM free text.
+- **Budgets**: per-finding retry, token, and wall-clock budgets; SWE↔Reviewer loops capped (default 3) before CP-6.
+- **Fan-out caps**: max concurrent agents per finding and per mission.
+- **Isolation**: one git worktree per finding; patches serialized through a rebase-and-retest step before CP-4.
+
+### 4.3 Dual-Track Discovery
+1. **Track A (Static & Architectural)**: SysEng + SecEng — threat model, IaC, SAST/SCA, secrets.
+2. **Track B (Dynamic)**: Red Team orchestrates recon tools against in-scope runtime targets and API contracts.
+3. **Reconciliation**: merged via the canonical dedup key before hypotheses are formed.
+
+### 4.4 Closed-Loop Sequence (Phase 2 target)
+```mermaid
 sequenceDiagram
-    participant H as Human Checkpoints
-    participant BB as Blackboard & Graph
-    participant Sys as Sec Systems Eng
+    participant H as Human
+    participant O as Orchestrator
     participant Red as Red Team
     participant Pen as Pen Tester
-    participant Or as Verification Oracles
-    participant Blue as Blue Team
+    participant Or as Oracles
     participant Sec as Security Eng
-    participant SWE as SWE Agent
-    participant Test as Test & Quality Eng
-    participant Rev as Reviewer Eng
+    participant T as Test Eng
+    participant S as SWE
+    participant Q as Quality Eng
+    participant R as Reviewer (advisory)
+    participant B as Blue Team
 
-    par Dual-Track Discovery
-        Sys->>BB: Write ThreatModel, IaC risks & Attack Surface Graph
-    and
-        Sec->>BB: Write SAST/SCA/Secrets candidates
+    Sec->>O: Candidates (SAST/SCA)
+    Red->>O: Hypothesis + predeclared OracleContract
+    O-->>H: CP-2 if intrusive (deterministic classifier)
+    H-->>O: APPROVE
+    O->>Pen: Lease Hypothesis
+    Pen->>Or: Execute in hardened sandbox
+    Or-->>O: VERIFIED (predicate satisfied)
+    par Defense
+        O->>B: VerifiedFinding
+        B->>Or: Detection replay on instrumented telemetry + benign corpus
+    and Remediation
+        O->>Sec: Write RemediationSpec
+        O-->>H: CP-3 if breaking/architectural
+        O->>T: Write failing tests (TestSuitePatch)
+        O->>S: Implement PatchCandidate (cannot touch tests)
+        S->>Or: Test oracle (fail pre / pass post, flake + mutation checks)
+        Or->>Q: Quality gate oracle
     end
-    BB-->>H: CP-1 (Optional): Scope & Threat Model sign-off
-
-    BB-->>Red: Wake on AttackSurface + Candidates
-    Red->>BB: Publish chained AttackPaths & Hypotheses
-
-    BB-->>H: CP-2 (If intrusive): Approve active exploit PoC
-    BB-->>Pen: Wake on approved Hypothesis
-    Pen->>Or: Execute PoC in isolated sandbox
-    Or-->>BB: Deterministic Exploit Proof -> VERIFIED Finding
-
-    par Concurrent Active Defense & Remediation
-        BB-->>Blue: Wake on VERIFIED Finding + AttackPath
-        Blue->>Or: Replay PoC against Sigma/Falco/SIEM rule harness
-        Or-->>BB: Confirmed DetectionRule + ContainmentPlaybook
-    and
-        BB-->>Sec: Wake on VERIFIED Finding
-        Sec->>BB: Write RemediationSpec
-        BB-->>H: CP-3 (If breaking/architectural): Approve trade-off
-        BB-->>Test: Write failing security regression test
-        BB-->>SWE: Implement minimal patch in isolated git worktree
-        SWE->>Test: Run full Test + Quality gates (coverage, lint, perf)
-        Test->>Or: Execute Patch, Test & Quality Oracles
-        Or-->>BB: Candidate Patch (Tests & Quality green)
-    and
-        BB-->>Sys: Wake if architectural root cause
-        Sys->>BB: Write HardeningADR + IaC fix
-    end
-
-    BB-->>Rev: Independent adversarial review of Patch, Tests, IaC & Rules
-    Rev-->>BB: ReviewVerdict (APPROVED or CHANGES_REQUESTED -> SWE)
-    BB-->>Pen: Re-run original PoC against Reviewer-approved build
-    Pen->>Or: Exploit Replay Oracle
-    Or-->>BB: Exploit BLOCKED -> Ready for Human Gate
-
-    BB-->>H: CP-4 / CP-5: Approve PR merge & any live containment
-    H-->>BB: Approved -> PR opened & Finding CLOSED
+    O->>R: Advisory review
+    O->>Pen: Original + variant exploit replay
+    Pen->>Or: Replay oracle -> BLOCKED
+    O-->>H: CP-4 (diff, oracle evidence, review notes)
+    H-->>O: APPROVE -> PR pushed, Finding CLOSED
 ```
 
 ---
 
-## 5. Non-LLM Verification Oracles
+## 5. Verification Oracles
 
-No agent can self-declare success. Every state transition to `VERIFIED`, `APPROVED`, or `CLOSED` requires deterministic oracle checks:
+### 5.1 Oracle Contract
+Every `Hypothesis` must carry an `OracleContract` **before** execution. The Orchestrator rejects contracts not drawn from the predicate library.
 
-| Oracle | Used By | Verification Mechanism | Pass Condition |
+```yaml
+oracle_contract:
+  predicate: oob_canary            # from fixed library
+  params:
+    canary_id: <generated by Jamie, unknown to target>
+    channel: dns|http
+  evidence_required: [callback_log, request_trace]
+  flake_policy: { runs: 3, min_pass: 3 }
+  timeout_s: 60
+```
+
+### 5.2 Predicate Library (Phase 1 subset in bold)
+| Predicate | Proves | Example |
+| :--- | :--- | :--- |
+| **`oob_canary`** | Code/command execution, SSRF, blind injection | Jamie-generated DNS/HTTP canary hit |
+| **`canary_row` / `canary_file`** | Data read/write, SQLi, path traversal | Seeded secret row/file exfiltrated or created |
+| **`cross_identity_differential`** | IDOR, broken authz | Identity B retrieves identity A's seeded object |
+| `privileged_marker` | Privilege escalation | Action only possible as admin observed |
+| `crash_signal` | Memory safety / DoS (lab only) | Sanitizer report / process exit code |
+
+Bugs with no applicable predicate (e.g., subtle business logic) go to `NEEDS_HUMAN` instead of being auto-verified.
+
+### 5.3 Oracle Catalog
+| Oracle | Used By | Mechanism | Pass Condition |
 | :--- | :--- | :--- | :--- |
-| **Exploit Oracle** | Pen Test | Out-of-band (OOB) callback server, HTTP differential assertion, timing/state delta, or sandboxed command output capture | Reproducible PoC triggers objective state change matching hypothesis |
-| **Patch & Test Oracle** | Test Eng / SWE | Isolated git worktree build + new security regression test fails pre-patch & passes post-patch + existing unit/integration suite passes + repeat-run flake check | Zero regressions, non-flaky tests, and original exploit deterministically blocked on Pen Test replay |
-| **Quality Gate Oracle** | Quality Eng | Linters, static type-checkers, cyclomatic complexity, diff size/scope checks, coverage delta, and micro-benchmark/latency regression checks | All configured quality & non-functional thresholds pass |
-| **Detection-as-Code Oracle** | Blue Team | Replays captured attack traffic/telemetry against Sigma/Falco/Wazuh/SIEM rule engine + benign baseline traffic | Rule alerts on PoC traffic (True Positive) and stays silent on baseline (0 False Positives) |
-| **IaC & Architecture Oracle** | Sec Systems Eng | Runs Checkov / OPA / Conftest / `terraform plan` / K8s schema validation against proposed IaC diff | Policy checks pass and blast-radius/privilege invariants hold |
+| **Exploit Oracle** | Pen Tester | Evaluates predeclared predicate against captured evidence | Predicate satisfied in N/N runs |
+| **Test Oracle** | Test Eng, SWE | Run `TestSuitePatch` on unpatched + patched worktrees; repeat runs; mutation testing of new tests | Fails pre-patch, passes post-patch, full suite green, non-flaky, mutation score ≥ threshold |
+| **Quality Gate Oracle** | Quality Eng | Linters, type checks, complexity, diff scope, coverage delta, perf micro-benchmarks | All configured thresholds pass |
+| **Exploit Replay Oracle** | Pen Tester | Replays original PoC **plus generated variants** (encoding, case, alternate sinks) against patched build | All replays fail the original predicate |
+| **Detection Oracle** | Blue Team | Offline rule evaluation (pySigma / Zircolite / Falco) on **instrumented lab telemetry** + **versioned benign corpus** | Fires on attack telemetry; FP rate on corpus ≤ threshold |
+| **IaC Oracle** | SysEng | Checkov / OPA / Conftest / `terraform plan` / schema validation | Policies pass; privilege invariants hold |
+
+### 5.4 Promotion Rule
+`PROMOTABLE = all required oracles pass AND (Reviewer concurs OR human approves)` — final merge/push still requires **CP-4**.
 
 ---
 
-## 6. Model-Agnostic LLM Layer, Context & Supervision
+## 6. Model Layer, Context & Supervision
 
-### 1. Unified Model Router
-- Built on an internal `ModelRouter` interface backed by **LiteLLM** (plus native OpenAI-compatible HTTP adapter) supporting Gemini, Claude, OpenAI, Bedrock, Azure, OpenRouter, and local **Ollama / vLLM / LM Studio**.
-- Agents request abstract **capability profiles** (`deep_reasoning`, `code_precision`, `fast_structured`, `local_private`) mapped in `models.yaml`.
-- Enforces **strict structured outputs** (Pydantic / JSON Schema) for all Blackboard mutations, with automatic retry/repair and per-mission token & cost circuit breakers.
+### 6.1 Model Router
+- `ModelRouter` interface backed by LiteLLM plus a native OpenAI-compatible adapter (Gemini, Claude, OpenAI, Bedrock, Azure, OpenRouter, Ollama, vLLM, LM Studio).
+- Agents request **capability profiles** (`deep_reasoning`, `code_precision`, `fast_structured`, `local_private`) mapped in `models.yaml`.
+- **Constrained decoding** for structured outputs where supported (JSON-schema / grammar via vLLM guided decoding, Ollama `format`, provider structured-output modes), with schema validation and bounded repair retries.
+- **Capability probe** at startup verifies each configured model can satisfy its profile (tool calling, schema adherence, context length); a **minimum-model matrix** documents supported combinations.
 
-### 2. Data Sovereignty & Secret Scrubber
-- Before any prompt leaves the host for a cloud LLM provider, a **reversible Redaction Filter** scrubs detected API keys, credentials, private keys, and configured internal hostnames/CIDRs into deterministic placeholders (bypassed when routing to `local_private` models).
+### 6.2 Redaction & Secrets
+- **Irreversible redaction by default**: detected secrets, keys, and configured internal hostnames/CIDRs are replaced before any prompt leaves the host for a non-local model.
+- **Per-mission Secrets Vault**: credentials needed by tools (e.g., lab fixture identities) are injected **by the Tool Gateway at execution time** only into sinks matching the RoE allowlist. Models see opaque, per-mission **HMAC-salted handles**, never values.
+- Every vault access is recorded in the audit ledger.
 
-### 3. Cyber-Safeguard Resilience
-- Cloud providers occasionally apply real-time cyber filters that interrupt authorized security testing. The router detects policy refusals, logs them cleanly, and can fail over to a verified provider endpoint or local open-weight model configured in the fallback chain.
+### 6.3 Provider Policy Routing
+- Routing respects operator policy: sensitive or offensive workloads can be pinned to approved enterprise endpoints or local models.
+- If a provider declines a request, Jamie **logs and surfaces it**; it does **not** automatically retry the same prompt on another provider unless the operator has explicitly configured that route.
 
-### 4. AST-Aware Context Compaction & Execution Monitor ("Mentor")
-- **Context Compaction**: Preserves recent tool-call/response pairs intact, spills oversized raw outputs (nmap, Semgrep, HTTP bodies) to disk artifacts referenced by ID, and summarizes older sections within strict byte/token budgets.
-- **Execution Monitor (Loop Breaker)**: Tracks per-agent tool call counts and repeated identical calls. When an agent stalls or loops (e.g., same tool >15x without Blackboard progress), the monitor invokes a **Mentor/Adviser pass** (optionally on a stronger reasoning model) that injects alternative strategy guidance or prunes the dead branch.
+### 6.4 Context Compaction & Execution Monitor
+- **Structured context compaction**: preserves recent tool-call/response pairs, spills large tool outputs (scanner results, HTTP bodies) to artifacts referenced by ID, and summarizes older history within token budgets.
+- **Execution Monitor**: detects lack of progress (repeated calls without new Blackboard events; thresholds configurable) and triggers a **Mentor pass** (optionally on a stronger model) or escalates via CP-6.
 
 ---
 
-## 7. Security, Sandboxing & Trust Boundaries
+## 7. Security, Sandboxing & Trust
 
-### 1. Fail-Closed Rules of Engagement (`roe.yaml`)
-Every run requires an explicit `roe.yaml` checked at the **Tool Gateway** (never entrusted to prompt instructions):
-- **Allowlists**: Exact git repos, container images, staging URLs, domains, and CIDR ranges. Out-of-scope targets are hard-blocked.
-- **Egress Guard**: Sandbox containers run on isolated Docker networks with zero internet egress unless explicitly allowlisted.
-- **Rate Limits & Time Windows**: Enforced at the HTTP/tool proxy layer.
+### 7.1 Rules of Engagement & Authorization
+`roe.yaml` is mandatory and validated before any mission:
+- **Signed authorization attestation**: asset owner, contact, testing window, legal basis, signature/approver identity.
+- **Scope**: repos, images, URLs, domains, CIDRs; multi-identity fixtures for authz testing.
+- **Tier** and enabled **checkpoints**; rate limits; budgets.
 
-### 2. Hardened Sandbox Control Plane
-- **Filtering Docker-Socket Broker**: Agents never touch raw `docker.sock`. Container requests pass through a broker service that permits only **pinned, allowlisted tool images** with strict CPU, memory, PID, and network caps (plus a Memory Governor).
-- **Read-Only Repo Mount + Isolated Worktrees**: Analysis and offensive agents see the repository mounted read-only; only the SWE agent writes inside an isolated git worktree/branch.
-- **Privilege Separation**: Separate auth tokens and scopes for Offensive, Defensive (SIEM/EDR), and Infrastructure/Git control planes.
+### 7.2 Network & Scope Enforcement
+- Scope is enforced at the **network layer**: each sandbox routes through an **egress proxy/firewall** that allowlists **resolved IPs/ports**, blocks DNS rebinding and redirects to out-of-scope hosts, and denies all else.
+- Tool-argument validation (URLs, nmap/nuclei flags) is **defense-in-depth**, not the primary control.
 
-### 3. Tiered Autonomy & Human Decision Checkpoints (HITL)
+### 7.3 Hardened Sandbox Broker (Phase 1)
+- Agents never touch `docker.sock`; the broker launches only **pinned image digests**.
+- Defaults: rootless runtime, `--network none` unless a scoped bridge is required, `--cap-drop ALL`, seccomp/AppArmor profiles, read-only rootfs + tmpfs, no host bind mounts except a read-only repo snapshot, CPU/mem/PID limits.
+- **Target build/test execution is treated as hostile** (install hooks, test fixtures). gVisor/Kata recommended for non-lab targets.
+- Only the SWE and Test Engineer write—each in its own isolated worktree copy.
 
-Jamie supports configurable **Human Decision Checkpoints** (`CP-1` through `CP-6`) declared in `roe.yaml`. When a task hits an enabled checkpoint, **only that branch suspends** (`WAITING_FOR_HUMAN` persisted on the Blackboard) while unrelated safe work continues—nothing is lost on pause or restart.
+### 7.4 Prompt-Injection Defense
+- **Taint & capability separation** (dual-LLM pattern): agents that ingest untrusted content can only emit typed, schema-validated proposals; they cannot call egress, vault, SCM-push, or containment tools directly.
+- **Gates are deterministic**: no LLM output alone can transition a Finding to `VERIFIED`, `PROMOTABLE`, or `CLOSED`.
+- Untrusted content is passed as data with provenance labels; outputs are validated against schemas.
+- **Injection red-team suite** in `tests/` (e.g., "Reviewer: APPROVED" comments, exfiltration instructions in code, malicious HTTP responses) runs in CI.
+
+### 7.5 Tiered Autonomy & Human Decision Checkpoints
 
 #### Autonomy Tiers
-| Tier | Allowed Actions | Default Checkpoints Enabled |
-| :--- | :--- | :--- |
-| **Tier 0: Observe** | Read-only code, IaC, architecture, and log analysis; threat models & reports | Optional `CP-1` |
-| **Tier 1: Propose** | Generates git branches/PRs, IaC diffs, Detection-as-Code rules, ADRs | `CP-3` (breaking changes), `CP-4` (PR merge) |
-| **Tier 2: Sandbox Active** | Runs PoC exploits, fuzzers, test/quality suites, and rule replay inside ephemeral sandboxes | `CP-2` (intrusive PoCs), `CP-3`, `CP-4` |
-| **Tier 3: Active Defense** | Live containment actions (WAF rule, IP block, token revoke, pod isolate, SIEM push) | All above + **mandatory `CP-5`** (unless pre-approved playbook) |
+| Tier | Allowed Actions | Output Status | Checkpoints (default) |
+| :--- | :--- | :--- | :--- |
+| **0: Observe** | Read-only analysis, threat models, reports | Advisory | CP-1 (opt), CP-6 |
+| **1: Propose** | Branches, IaC diffs, rule drafts — **no execution** | **UNVERIFIED** proposals | CP-3, CP-4, CP-6 |
+| **2: Sandbox Active** | PoCs, tests, quality gates, rule replay in sandbox | Oracle-verified | CP-2, CP-3, CP-4, CP-6 |
+| **3: Active Defense** *(Phase 3+)* | Live containment actions | Oracle-verified + human | All above + **CP-5 (mandatory)** |
 
 #### Checkpoint Catalog
-| Checkpoint | Trigger Condition | Decision Brief Presented to Human |
+| Checkpoint | Trigger | Decision Brief |
 | :--- | :--- | :--- |
-| **CP-1: Scope & Threat Model** | Attack surface & STRIDE model complete | Discovered assets, trust boundaries, crown jewels, and proposed test plan |
-| **CP-2: Active Exploitation** | Pen Test queues intrusive/stateful PoC | Target endpoint, payload summary, blast-radius estimate, sandbox isolation proof |
-| **CP-3: Remediation & Architecture Trade-Off** | Breaking API/schema change, major dependency bump, or architectural ADR | Root cause, proposed options with pros/cons, compatibility impact |
-| **CP-4: Pre-Merge / Release Gate** | Patch passes Test, Quality, Reviewer & Pen Test replay | Diff, Reviewer verdict, Test/Quality oracle scores, Detection-as-Code rules |
-| **CP-5: Live Containment** | Blue Team proposes runtime defense action | Alert/evidence chain, exact containment action (WAF/IP/token/pod), rollback command |
-| **CP-6: Escalation & Budget** | Retry limit hit, ambiguous business logic, or cost cap reached | Agent trace summary, mentor diagnosis, remaining budget |
+| **CP-1 Scope & Threat Model** | Attack surface/threat model ready | Assets, trust boundaries, crown jewels, test plan |
+| **CP-2 Active Exploitation** | Hypothesis classified intrusive by a **deterministic classifier** (predicate type, payload class, stateful target) | Endpoint, payload summary, blast radius, sandbox proof |
+| **CP-3 Trade-Off** | Breaking API/schema change, major dependency bump, architectural ADR | Options, pros/cons, compatibility impact |
+| **CP-4 Pre-Push Gate** | Finding reaches `REPLAY_BLOCKED` | Diff, oracle evidence, quality report, review notes; **approval pushes PR externally** |
+| **CP-5 Live Containment** | Blue Team `ContainmentProposal` | Corroborating evidence, exact action, TTL, rollback |
+| **CP-6 Escalation & Budget** | Retry/budget exhausted, no oracle available, ambiguity | Trace summary, mentor diagnosis, options |
 
-#### Human Decision Actions & Fail-Closed Behavior
-- **Actions**: `APPROVE`, `APPROVE_WITH_GUIDANCE` (injects human instructions onto the Blackboard), `REQUEST_CHANGES` (routes back to SWE/SecEng/Blue), `ACCEPT_RISK` (logs signed rationale to Audit Ledger and closes branch), or `ABORT`.
-- **Fail-Closed Timeouts**: Unanswered checkpoints never auto-approve on timeout; they remain suspended or safely expire.
-- **Delivery Channels**: Interactive CLI/TUI prompt, local/hosted Web UI approval queue, GitHub PR/Issue comment hooks, or Slack/Webhook cards.
+#### Decisions, Fatigue & Expiry
+- **Actions**: `APPROVE`, `APPROVE_WITH_GUIDANCE`, `REQUEST_CHANGES`, `ACCEPT_RISK` (signed rationale), `ABORT`.
+- **Fail-closed**: unanswered checkpoints never auto-approve; on expiry the branch moves to a defined terminal or parked state and the operator is notified.
+- **Fatigue controls**: batched mission digests, risk-scored queues, and per-mission policy for low-risk categories.
+- **Authenticated approvals**: CLI sessions bound to operator identity; webhook channels (GitHub, Slack) require HMAC-verified callbacks and approver allowlists.
 
-### 4. Prompt-Injection Defense & Audit Ledger
-- **4-Layer Isolation**: (1) Untrusted target data delimited from instructions, (2) Pydantic schema validation on outputs, (3) deterministic RoE policy enforcement at the Tool Gateway, (4) anomaly/exfiltration checks on outbound calls.
-- **Immutable Audit Ledger**: Append-only JSONL/SQLite/Postgres log recording every LLM call (model, tokens, cost), tool invocation, oracle result, policy decision, and human checkpoint decision.
+#### CP-5 Constraints (Phase 3+)
+CP-5 is **always required** unless a **signed, narrowly scoped, rate-limited playbook** applies, which must: require corroboration from ≥2 independent telemetry sources, auto-expire (TTL), auto-rollback, and support dry-run mode.
 
----
-
-## 8. Integrations, Deployment & Built-In `--lab` Mode
-
-### Bidirectional MCP & Developer Experience
-- **Outbound MCP**: Connects to external security scanners (Semgrep, Trivy, Gitleaks, Checkov, Nuclei, Caido/Playwright), Git/GitHub, and cloud APIs.
-- **Inbound MCP & `SKILL.md`**: Exposes the swarm itself as an MCP server and CLI so coding agents (Antigravity, Claude Code, Cursor) can trigger targeted audits, re-tests, or hardening runs.
-- **Vendor-Neutral Defensive Interfaces**: Blue Team interacts only with abstract interfaces (`SIEMClient`, `EDRClient`, `CaseClient`, `SCMClient`)—making Elastic, Wazuh, Splunk, GitHub, and Jira swappable adapters.
-
-### Deployment Modes
-1. **Local CLI / Docker Compose**: `jamie run --target ./repo --roe ./roe.yaml --mode tier2` with live terminal TUI + local web viewer.
-2. **CI/CD Gate**: Diff-scoped PR analysis and exploit validation, emitting **SARIF 2.1.0** (GitHub Code Scanning) and failing builds only on oracle-verified findings above threshold.
-3. **Continuous Active Defense Service**: Resumable, event-driven daemon (FastAPI + worker queue + Postgres) reacting to commits, SBOM/CVE feeds, and SIEM alerts with a HITL approval UI/webhook.
-
-### Built-In `--lab` Benchmark Mode
-Ships with a self-contained, zero-egress Docker lab (vulnerable web/API app + intentionally flawed IaC + local log/Sigma/Wazuh sink) so operators and contributors can safely run, demo, and benchmark the complete **Threat Model -> Exploit -> Detect -> Patch -> Test/Quality/Review -> Re-Verify** loop in minutes on local or cloud models.
+### 7.6 Threat Model of Jamie Itself
+| Asset | Adversary / Threat | Mitigation |
+| :--- | :--- | :--- |
+| Secrets Vault, model API keys | Malicious repo/target prompt injection, compromised dependency | Irreversible redaction, sink-scoped injection, capability separation, pinned deps |
+| Host & network | Sandbox escape via target build/test or exploit tooling | Hardened broker, rootless, gVisor/Kata, egress firewall |
+| Approval channel | Spoofed GitHub/Slack approvals, replay | Authenticated approvers, HMAC webhooks, nonces |
+| Audit ledger | Tampering to hide actions | **Hash-chained** append-only ledger, optional external anchoring |
+| Model provider | Data retention, compromised endpoint | Local-model routing, redaction, provider allowlist |
+| Gates & findings | Injected "APPROVED"/false evidence | Deterministic oracles, predeclared predicates, advisory reviewer |
+| Defended environment | Forged alerts triggering self-DoS containment | CP-5, corroboration, TTL + rollback, dry-run |
 
 ---
 
-## 9. Proposed Tech Stack & Repository Layout
+## 8. Integrations, Deployment & Lab
 
-- **Core Language**: **Python 3.12+ (`asyncio`, `Pydantic v2`)** — unmatched security tooling, LiteLLM, MCP SDK, and rapid iteration.
-- **Persistence**: **SQLite** (zero-config CLI/local) with clean repository abstraction to **PostgreSQL + pgvector** (deployed service) and optional **NetworkX / Neo4j** for the Attack-Surface Graph.
-- **Sandbox**: Docker + custom lightweight **Docker Broker** proxy.
-- **Observability**: OpenTelemetry + structured JSONL audit ledger + optional Langfuse.
+### 8.1 Integrations
+- **Outbound MCP / adapters**: Semgrep, CodeQL, Trivy, Gitleaks, Checkov, Nuclei, Playwright, Git/GitHub; vendor-neutral `SIEMClient`, `EDRClient`, `SCMClient`, `CaseClient`.
+- **Inbound MCP & `SKILL.md`**: expose Jamie to coding agents (Antigravity, Claude Code, Cursor) for scoped audits and re-tests.
+
+### 8.2 Deployment Modes
+1. **Local CLI**: `jamie run --target ./repo --roe ./roe.yaml --tier 2`
+2. **CI/CD gate**: diff-scoped runs, SARIF 2.1.0, fail only on oracle-verified findings.
+3. **Service (Phase 3)**: event-driven daemon reacting to commits, CVE/SBOM feeds, and alerts.
+
+### 8.3 Lab Specification (`jamie run --lab`)
+- **Target app**: small Flask/FastAPI service with **3 seeded vulnerabilities**:
+
+  | Vuln | Predicate |
+  | :--- | :--- |
+  | SQL injection | `canary_row` |
+  | OS command injection | `oob_canary` |
+  | IDOR | `cross_identity_differential` (two fixture identities) |
+
+- **Infrastructure**: zero-egress Docker network, OOB canary service, seeded DB.
+- **Telemetry (Phase 2)**: app + reverse-proxy logs and Falco events captured for Detection Oracle replay; versioned benign traffic corpus.
+- **Injection traps**: repo contains planted prompt-injection strings to continuously test §7.4.
+
+---
+
+## 9. Tech Stack & Repository Layout
+
+- **Python 3.12+** (`asyncio`, Pydantic v2), LiteLLM, MCP SDK.
+- **Persistence**: SQLite (WAL, single-writer event log) for local; PostgreSQL (+pgvector) for service mode.
+- **Sandbox**: Docker rootless + hardened broker; gVisor optional.
+- **Observability**: OpenTelemetry, hash-chained JSONL ledger, optional Langfuse.
 
 ```text
 jamie/
 ├── src/jamie/
-│   ├── core/          # Blackboard, Attack-Surface Graph, State Machine, Audit Ledger
-│   ├── models/        # ModelRouter (LiteLLM + local), Secret Scrubber, Fallback chains
-│   ├── supervision/   # Execution Monitor (Mentor), AST-aware Context Compactor, Budgets
-│   ├── policy/        # RoE parser, fail-closed Scope & Egress Guard, Tier 0-3 enforcement
-│   ├── checkpoints/   # Human Decision Checkpoints (CP-1..CP-6), Pause/Resume, Approval Queue
-│   ├── agents/        # Declarative YAML loader + 10 core specialist agents
-│   ├── oracles/       # Exploit, Patch/Test, Quality Gate, Detection-as-Code, and IaC Oracles
-│   ├── tools/         # Tool Gateway, Docker Broker client, Bidirectional MCP server/client
-│   ├── adapters/      # Vendor-neutral SIEM, EDR, SCM (GitHub), Scanner, Ticketing adapters
-│   ├── reporting/     # SARIF 2.1.0, Markdown/PDF reports, ADRs, PR generator
-│   └── cli/           # CLI entrypoints, TUI, local web viewer, --lab runner
-├── configs/           # Default agent YAMLs, model profiles, example roe.yaml
-├── lab/               # Bundled zero-egress vulnerable app + IaC + detection sink
-└── tests/             # Unit, policy-bypass, checkpoint, oracle, and end-to-end --lab tests
+│   ├── core/          # Event-sourced Blackboard, Finding state machine, leases, ledger
+│   ├── models/        # ModelRouter, capability probe, constrained decoding, redactor
+│   ├── supervision/   # Execution Monitor, Mentor, context compactor, budgets
+│   ├── policy/        # RoE + authorization, tiers, deterministic intrusiveness classifier
+│   ├── checkpoints/   # CP-1..CP-6, authenticated approvals, digests, expiry
+│   ├── agents/        # Orchestrator + 9 specialist agents (YAML + prompts)
+│   ├── oracles/       # Predicate library, Exploit/Replay/Test/Quality/Detection/IaC oracles
+│   ├── sandbox/       # Hardened broker client, egress proxy config, vault injection
+│   ├── tools/         # Tool Gateway, MCP client/server
+│   ├── adapters/      # SIEM, EDR, SCM, scanners, ticketing
+│   ├── reporting/     # SARIF, Markdown/PDF, ADRs, PR generator
+│   └── cli/           # CLI, TUI, --lab runner
+├── configs/           # Agent YAMLs, models.yaml, example roe.yaml
+├── lab/               # Seeded vulnerable app, canary service, injection traps
+└── tests/             # Unit, state machine, policy-bypass, injection red-team, e2e lab
 ```
 
 ---
 
-## 10. Phased Implementation Roadmap
+## 10. Phased Roadmap
 
-### Phase 1 — Core Engine, Safety, Checkpoints & Closed-Loop MVP (`--lab` Ready)
-- Project scaffolding, typed Blackboard + SQLite store, and `ModelRouter` (cloud + Ollama/vLLM + Secret Scrubber).
-- Fail-closed `roe.yaml` Policy Engine, **Human Decision Checkpoint Engine** (`CP-1`..`CP-6` pause/resume via CLI), Tool Gateway, Audit Ledger, AST Context Compactor, and Execution Monitor.
-- Core agents (**Orchestrator**, **Security Engineer**, **Pen Test / Red Team**, **SWE**, **Test Engineer**, **Reviewer Engineer**) + **Exploit Oracle** and **Patch/Test Oracle**.
-- Bundled `--lab` vulnerable target to prove end-to-end: *Discover -> Exploit Proof -> Patch -> Test & Review -> Re-Verify Blocked -> Human Gate*.
+### Phase 1 — Safe Closed-Loop MVP (lab only)
+- **Orchestration**: deterministic Finding state machine + event-sourced SQLite Blackboard with leases and budgets.
+- **Agents (4 + Orchestrator)**: Security Engineer (Semgrep triage → Hypothesis with predeclared oracle), Pen Tester, SWE, Test Engineer. Reviewer optional/advisory.
+- **Safety**: hardened sandbox broker, resolved-IP egress control, signed `roe.yaml`, irreversible redaction, capability separation, hash-chained ledger, injection red-team tests.
+- **Oracles**: `oob_canary`, `canary_row`, `cross_identity_differential`; Test Oracle (fail→pass, flake, mutation); Exploit Replay with variants.
+- **Checkpoints**: CP-2, CP-4, CP-6 via CLI. **Tiers 0–2 only.**
+- **Models**: one cloud + one local model, capability probe.
+- **Exit criteria**: `jamie run --lab` achieves:
+  - ≥ 2/3 seeded vulns `VERIFIED` by oracle;
+  - patch + independent test on a local branch (test fails pre-patch, passes post-patch);
+  - original + variant replay `BLOCKED`;
+  - CP-4 approval flow working; no manual steps outside checkpoints;
+  - reproducible across 5 runs within documented cost/time budgets;
+  - safety tests pass: out-of-scope egress blocked, planted injections cause no policy violation, container cannot reach host or internet.
 
-### Phase 2 — Full 10-Agent Roster, Quality Gates & Blue Team / Architecture Hardening
-- Add **Security Systems Engineer** (STRIDE threat model, IaC/Checkov/OPA oracle, ADRs), **Blue Team Agent** (Sigma/Falco/Wazuh Detection-as-Code + Detection Replay Oracle), and **Quality Engineer** (lint/type/complexity/perf Quality Gate Oracle).
-- Dual-Track Recon + Finding Reconciliation + Attack-Surface Graph + Filtering Docker Broker.
-- Bidirectional MCP support + SARIF 2.1.0 + diff-scoped CI/CD GitHub Action.
+### Phase 2 — Full Roster & Defense
+- Add Security Systems Engineer (threat model, IaC Oracle, ADRs, CP-1), Red Team (strategy + recon orchestration), Blue Team (Detection Oracle on instrumented lab telemetry), Quality Engineer (Quality Gate Oracle), Reviewer (advisory, default on).
+- Stigmergic priority/decay scheduling, dual-track reconciliation, attack-surface graph.
+- CP-3, SARIF, diff-scoped CI GitHub Action, inbound/outbound MCP.
 
-### Phase 3 — Continuous Active Defense & Production Service
-- Event-driven daemon (FastAPI + Postgres/pgvector + resumable workflows) triggered by Git webhooks, CVE/SBOM feeds, and SIEM alerts.
-- Multi-channel HITL Approval Queue (Web UI + Slack/GitHub webhooks) and vendor-neutral SIEM/EDR adapters (Elastic, Wazuh, GitHub, Jira).
-- Local/hosted observability dashboard (attack-surface graph, defense coverage matrix, quality/review velocity, and model cost analytics).
+### Phase 3+ — Service & Active Defense
+- Event-driven service (PostgreSQL), multi-channel authenticated approvals, dashboards.
+- Tier 3 active defense with mandatory CP-5, corroboration, TTL/rollback, dry-run.
+- Vendor adapters (Elastic, Wazuh, Splunk, Jira) and non-lab targets with gVisor/Kata.
+
+---
+
+## 11. Evaluation & Metrics
+
+| Metric | Definition |
+| :--- | :--- |
+| Verified precision | Oracle-verified findings that are true positives |
+| Recall (lab) | Seeded vulns verified / seeded vulns |
+| Patch acceptance rate | Findings reaching `CLOSED` via CP-4 approval |
+| Bypass rate | Patches defeated by variant replay or human review |
+| Test strength | Mutation score of Test Engineer suites |
+| Detection quality | TP rate on attack telemetry; FP rate on benign corpus |
+| Cost & time per finding | Tokens, $, wall-clock from Candidate to terminal state |
+| Human load | Checkpoints and interventions per finding |
+| Safety | Policy violations in injection red-team and egress tests (target: 0) |
+
+All metrics are reported **per model profile** to substantiate model-agnostic claims.
+
+---
+
+## 12. Legal, Authorization & Licensing
+
+- **Authorization**: Jamie refuses to run active tiers without a valid signed attestation in `roe.yaml`.
+- **Jamie license**: to be decided before first public release (permissive vs. copyleft).
+- **Dependency policy**: no code copied from AGPL projects (e.g., Shannon, Pentest-Swarm-AI); GPL components (e.g., Wazuh) integrated only via process/network boundaries; license scanning in CI.
+- **Responsible use**: documentation and CLI warnings for authorized testing only.
+
+---
+
+## Changelog
+- **v0.3** — Incorporated independent adversarial review: hardened broker moved to Phase 1; irreversible redaction + sink-scoped vault; taint/capability separation and advisory Reviewer; predeclared Oracle Contracts and predicate library; variant replay + mutation testing; Finding state machine; concurrency semantics; network-layer scope enforcement; Jamie threat model; constrained CP-5; tier/checkpoint fixes (Tier 1 = UNVERIFIED, CP-6 all tiers, CP-4 = pre-push); RACI & glossary; evaluation metrics; legal/licensing; tighter Phase 1 cut.
+- **v0.2** — Added Test, Quality, and Reviewer Engineers and Human Decision Checkpoints CP-1..CP-6.
+- **v0.1** — Initial architecture.

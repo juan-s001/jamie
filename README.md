@@ -4,24 +4,24 @@
 
 ## Overview
 
-Instead of splitting offensive testing, defensive operations, and software quality into separate tools, Jamie coordinates a stigmergic swarm of **10 specialist agents** on a shared blackboard with configurable **Human Decision Checkpoints** (`CP-1`–`CP-6`):
+Instead of splitting offensive testing, defensive operations, and software quality into separate tools, Jamie coordinates **1 Orchestrator + 9 specialist agents** (10 total) on an event-sourced blackboard with deterministic non-LLM verification oracles and configurable **Human Decision Checkpoints** (`CP-1`–`CP-6`):
 
-- **Orchestrator (Mission Lead)** — Scope, Rules of Engagement (`roe.yaml`), budgets, finding reconciliation, and Human Checkpoint coordination.
-- **Security Systems Engineer** — Threat modeling (STRIDE), attack-surface & trust-boundary mapping, IaC/IAM/architecture hardening.
-- **Red Team Agent** — Adversarial strategy (MITRE ATT&CK), exploit chaining, and defense evasion hypotheses.
-- **Pen Test Agent** — Sandboxed technical validation, deterministic PoC verification, and post-patch exploit replay.
-- **Blue Team Agent** — Detection-as-Code (Sigma, Falco, Wazuh, SIEM queries), telemetry gap analysis, and active containment playbooks.
-- **Security Engineer** — AppSec code/dependency/secrets review, triage, and root-cause remediation specs.
-- **SWE Agent** — Idiomatic patch implementation and refactoring in isolated git worktrees.
-- **Test Engineer** — Deterministic security regression, unit, integration, fuzz, and negative/edge-case tests + coverage & flake checks.
-- **Quality Engineer** — Maintainability, lint/type gates, complexity, performance regression checks, and release readiness.
-- **Reviewer Engineer** — Independent adversarial code, IaC, and detection-rule review for bypasses, side effects, and scope discipline.
+- **Orchestrator** — Finding state machine, task leases, budgets, canonical deduplication, and Human Decision Checkpoints.
+- **Security Systems Engineer** — Threat modeling (STRIDE), trust-boundary mapping, and IaC/IAM/architecture hardening.
+- **Red Team** — Adversarial strategy (MITRE ATT&CK), exploit chaining, and recon tool orchestration.
+- **Pen Tester** — Sandboxed hypothesis validation, predeclared oracle execution, and original/variant exploit replay.
+- **Blue Team** — Detection-as-Code (Sigma/Falco), telemetry gap analysis, and containment proposals (behind CP-5).
+- **Security Engineer** — SAST/SCA/secrets triage, root-cause analysis, and remediation specs.
+- **SWE Agent** — Minimal patch implementation in isolated git worktrees (never edits tests).
+- **Test Engineer** — Sole author of security regression, unit, negative, and fuzz tests, plus mutation/flake checks.
+- **Quality Engineer** — Lint, type, complexity, coverage, compatibility, and performance gates.
+- **Reviewer Engineer** *(advisory)* — Independent adversarial review for bypasses, side effects, and scope discipline.
 
 ## Documentation
 
-- [**Architecture & Design Document**](docs/DESIGN.md) — Full system architecture, 10-agent roster, stigmergic blackboard, Human Decision Checkpoints, non-LLM verification oracles, model-agnostic routing, sandboxing & RoE guardrails, and phased roadmap.
+- [**Architecture & Design Document (v0.3)**](docs/DESIGN.md) — System architecture, RACI & glossary, Finding state machine, predeclared Oracle Contracts, security/threat model of Jamie itself, Human Decision Checkpoints, lab spec, evaluation metrics, and phased roadmap.
 - [**Ecosystem Analysis**](docs/ECOSYSTEM_ANALYSIS.md) — Architectural review of open-source security AI agent repositories and the design patterns adopted into Jamie.
 
 ## Status
 
-Design finalized — Phase 1 implementation next.
+**Design v0.3 — under review** (not yet implemented; Phase 1 lab MVP next).
