@@ -1,7 +1,7 @@
 # Jamie — Autonomous Active Defense & Hardening Swarm (Design Document)
 
 > **Project**: **Jamie** (`jamie`)  
-> **Version**: v0.4 — *Ready for Phase 1* (incorporates Pass-1 & Pass-2 adversarial reviews, see [Changelog](#changelog))  
+> **Version**: v0.5 — *Ready for Phase 1* (Python 3.12+ stdlib-first minimal-dependency spec, see [Changelog](#changelog))  
 > **Category**: Model-Agnostic, Closed-Loop Active Defense & Hardening Swarm  
 > **Scope**: Software, System Architecture, Infrastructure-as-Code, and Runtime Detection/Response
 
@@ -273,10 +273,10 @@ Bugs with no applicable predicate (e.g., subtle business logic) go to `NEEDS_HUM
 ## 6. Model Layer, Context & Supervision
 
 ### 6.1 Model Router
-- `ModelRouter` interface backed by LiteLLM plus a native OpenAI-compatible adapter (Gemini, Claude, OpenAI, Bedrock, Azure, OpenRouter, Ollama, vLLM, LM Studio).
+- `ModelRouter` uses **thin native Python stdlib HTTP adapters** (`urllib.request` + `json` via `asyncio.to_thread`) covering: (1) any **OpenAI-compatible** endpoint (OpenAI, Ollama, vLLM, LM Studio, OpenRouter, Together, Azure), (2) **Anthropic Messages API**, and (3) **Google Gemini API**—zero heavy LLM SDK or wrapper bloat.
 - Agents request **capability profiles** (`deep_reasoning`, `code_precision`, `fast_structured`, `local_private`) mapped in `models.yaml`.
-- **Constrained decoding** for structured outputs where supported (JSON-schema / grammar via vLLM guided decoding, Ollama `format`, provider structured-output modes), with schema validation and bounded repair retries.
-- **Capability probe** (`jamie doctor` / startup check) verifies each configured model can satisfy its profile (tool calling, schema adherence, ≥32k context); a **minimum-model matrix** (§9.2) documents supported combinations.
+- **Constrained decoding** for structured outputs where supported (JSON-schema / grammar via vLLM guided decoding, Ollama `format`, provider structured-output modes), with Pydantic schema validation and bounded repair retries.
+- **Capability probe** (`jamie doctor` / startup check) verifies each configured model can satisfy its profile (tool calling, schema adherence, ≥32k context); a **minimum-model matrix** (§9.3) documents supported combinations.
 
 ### 6.2 Redaction & Secrets
 - **Irreversible redaction by default**: detected secrets, keys, and configured internal hostnames/CIDRs are replaced before any prompt leaves the host for a non-local model.
@@ -388,7 +388,26 @@ CP-5 is **always required** unless a **signed, narrowly scoped, rate-limited pla
 
 ## 9. Tech Stack, Requirements & Repository Layout
 
-### 9.1 System Requirements & Platform Support
+### 9.1 Language & Minimal-Dependency Budget (Supply-Chain Hardening)
+Jamie is written in **Python 3.12+** with a **stdlib-first policy** to minimize supply-chain risk, keep audits trivial, and avoid heavy framework lock-in.
+
+- **Phase 1 Core Runtime Dependencies (only 2 packages)**:
+  1. **`pydantic` (v2)** — strict untrusted-input validation + `model_json_schema()` generation for LLM constrained decoding.
+  2. **`PyYAML`** — safe parsing (`yaml.safe_load`) of `roe.yaml`, `models.yaml`, and declarative agent configs (0 transitive dependencies). *(Optional future alternative: zero-dependency TOML via stdlib `tomllib`.)*
+- **Handled Directly by Python 3.12+ Standard Library (0 third-party packages)**:
+  - **Model Router HTTP & OOB Canary Listener**: `urllib.request`, `http.client`, `http.server`, `json` (replaces LiteLLM, Requests, FastAPI)
+  - **Event-Sourced Blackboard & Persistence**: `sqlite3` in WAL mode (replaces SQLAlchemy/Alembic)
+  - **Orchestrator, Leases & Concurrency**: `asyncio`, `dataclasses`, `enum` (replaces LangGraph/CrewAI/Celery)
+  - **Hash-Chained Audit Ledger & Vault Handles**: `hashlib` (SHA-256), `hmac`, `secrets`
+  - **Static Route/Authz Inventory & Diff-Scoped Mutation Testing**: `ast`, `difflib`, `tokenize` (replaces `mutmut`/`cosmic-ray`)
+  - **Sandbox Broker, Git Worktrees & Egress Checks**: `subprocess`, `pathlib`, `tempfile`, `socket`, `ipaddress` (replaces `docker-py`, `GitPython`)
+  - **CLI & Human Checkpoints**: `argparse`, `getpass`, `logging` (replaces Click/Typer/Rich)
+- **External Tools & Optional Extras (isolated from Jamie core)**:
+  - *Security scanners* (Semgrep, Trivy, Checkov, etc.): invoked as isolated subprocesses/containers, never imported into Jamie's Python runtime.
+  - *Dev / Lab only*: `pytest` (dev tests); minimal lab target server (stdlib `http.server` or tiny container-isolated app).
+  - *Phase 2–3 optional extras*: `jamie[mcp]` (or stdlib JSON-RPC 2.0 over stdio/HTTP), `jamie[service]` (`psycopg` for PostgreSQL), `jamie[otel]` (OpenTelemetry).
+
+### 9.2 System Requirements & Platform Support
 Jamie is cross-platform across **Linux, macOS, and Windows**.
 
 | Platform | Recommended Mode | Sandbox & Runtime Notes |
@@ -397,14 +416,14 @@ Jamie is cross-platform across **Linux, macOS, and Windows**.
 | **macOS** (Apple Silicon / Intel) | Native CLI + Docker Desktop / OrbStack / Colima | Allocate ≥ 4–8 GB RAM to the Linux VM; unified memory works well for local Ollama / MLX models |
 | **Windows 10/11** | **WSL2 (Ubuntu) + Docker Desktop (WSL2 backend)** *(recommended)*; native PowerShell CLI supported for **Tier 0–1** | For Tier 2 / `--lab`, run from inside the WSL2 filesystem (`~/`) rather than `/mnt/c/` for git worktree & Docker mount performance; `jamie doctor` checks WSL2 mirrored-networking behavior so `127.0.0.1` bindings aren't accidentally exposed on the LAN |
 
-- **Core Software**: Python **3.12+** (`asyncio`, Pydantic v2), Git, LiteLLM, MCP SDK, and Docker (required for Tier 2 / `--lab`).
+- **Core Software**: Python **3.12+**, Git, and Docker (required for Tier 2 / `--lab`).
 - **Hardware**:
   - *Cloud or remote LLM APIs*: 2–4 CPU cores, **4–8 GB RAM**, ~10 GB free disk.
   - *Local open-source models*: **16 GB RAM** minimum (7B–14B quantized for `--lab`); **24–32 GB VRAM / unified memory** recommended (27B–32B+ coding/reasoning models) or a LAN GPU server running vLLM / Ollama.
-- **Persistence**: SQLite (WAL, single-writer event log) for local; PostgreSQL (+pgvector) for service mode.
-- **Observability**: OpenTelemetry, hash-chained JSONL ledger, optional Langfuse.
+- **Persistence**: stdlib `sqlite3` (WAL, single-writer event log) for local; PostgreSQL (+pgvector) for Phase 3 service mode.
+- **Observability**: stdlib structured logging + hash-chained JSONL ledger (optional OpenTelemetry / Langfuse extras in Phase 3).
 
-### 9.2 Minimum-Model Matrix (Open-Source & Cloud)
+### 9.3 Minimum-Model Matrix (Open-Source & Cloud)
 Verified at startup via `jamie doctor` (tool calling, JSON schema adherence, context window):
 
 | Capability Profile | Minimum Context | Recommended Local Open-Source Tier | Cloud / Hosted Examples |
@@ -414,13 +433,13 @@ Verified at startup via `jamie doctor` (tool calling, JSON schema adherence, con
 | `deep_reasoning` | 64k+ | 27B–32B+ reasoning models (or hybrid routing with Execution Monitor Mentor) | Frontier reasoning models |
 | `local_private` | 32k+ | Any air-gapped Ollama / vLLM / LM Studio model passing `jamie doctor` | N/A (zero external egress) |
 
-### 9.3 Repository Layout
+### 9.4 Repository Layout
 
 ```text
 jamie/
 ├── src/jamie/
 │   ├── core/          # Event-sourced Blackboard, Finding state machine, leases, ledger
-│   ├── models/        # ModelRouter, capability probe, constrained decoding, redactor
+│   ├── models/        # Stdlib HTTP ModelRouter, capability probe, constrained decoding, redactor
 │   ├── supervision/   # Execution Monitor, Mentor, context compactor, budgets
 │   ├── policy/        # RoE + authorization, tiers, deterministic intrusiveness classifier
 │   ├── checkpoints/   # CP-1..CP-6, authenticated approvals, digests, expiry
@@ -430,7 +449,7 @@ jamie/
 │   ├── tools/         # Tool Gateway, MCP client/server
 │   ├── adapters/      # SIEM, EDR, SCM, scanners, ticketing
 │   ├── reporting/     # SARIF, Markdown/PDF, ADRs, PR generator
-│   └── cli/           # CLI, TUI, jamie doctor, --lab runner
+│   └── cli/           # Stdlib argparse CLI, jamie doctor, --lab runner
 ├── configs/           # Agent YAMLs, models.yaml, example roe.yaml
 ├── lab/               # Seeded vulnerable app, canary service, injection traps
 └── tests/             # Unit, state machine, policy-bypass, injection red-team, e2e lab
@@ -446,7 +465,7 @@ jamie/
 - **Safety**: hardened sandbox broker (including ephemeral patched-target containers for replay), resolved-IP egress control + wire-level fixture credential injection, signed `roe.yaml`, irreversible redaction, capability separation, hash-chained ledger, injection red-team tests.
 - **Oracles**: `oob_canary`, `canary_row`, `cross_identity_differential` (2-step baseline + attack); Test Oracle (fail→pass, flake, diff-scoped AST mutation ≤25 mutants / 60s); Exploit Replay with variants.
 - **Checkpoints**: CP-2, CP-4, CP-6 via CLI. **Tiers 0–2 only.**
-- **Models**: one cloud + one local open-source model (Ollama/vLLM), startup `jamie doctor` capability probe.
+- **Models**: thin stdlib HTTP adapters for one cloud + one local open-source model (Ollama/vLLM), startup `jamie doctor` capability probe.
 - **Exit criteria**: `jamie run --lab` achieves:
   - ≥ 2/3 seeded vulns `VERIFIED` by oracle (with all 3 predicates exercised in CI);
   - patch + independent test on a local branch (test fails pre-patch, passes post-patch);
@@ -495,7 +514,8 @@ All metrics are reported **per model profile** to substantiate model-agnostic cl
 ---
 
 ## Changelog
-- **v0.4** — Incorporated Pass-2 adversarial review + cross-platform requirements: closed state-machine dead end on replay failure (`PATCH_CANDIDATE -> REMEDIATING`) + `ABORTED` & Tier-1 edges; opaque `canary_ref` ground-truth isolation + 2-step baseline/attack IDOR predicate + wire-level proxy credential injection; ephemeral patched-target containers for HTTP replay; SWE config-edit hard-denies + pure deterministic Python Orchestrator + 1-loop Reviewer cap; Python `ast` route/authz inventory for IDOR; diff-scoped AST mutation cap (≤25 mutants / 60s); added §9.1 Linux/macOS/Windows (WSL2 + native) requirements & §9.2 Minimum-Model Matrix.
+- **v0.5** — Locked Python 3.12+ stdlib-first minimal-dependency architecture (§6.1, §9.1): replaced LiteLLM, `docker-py`, `GitPython`, Click/Rich, `mutmut`, and SQLAlchemy with Python stdlib modules, capping Phase 1 core runtime dependencies to **2 packages** (`pydantic` + `PyYAML`).
+- **v0.4** — Incorporated Pass-2 adversarial review + cross-platform requirements: closed state-machine dead end on replay failure (`PATCH_CANDIDATE -> REMEDIATING`) + `ABORTED` & Tier-1 edges; opaque `canary_ref` ground-truth isolation + 2-step baseline/attack IDOR predicate + wire-level proxy credential injection; ephemeral patched-target containers for HTTP replay; SWE config-edit hard-denies + pure deterministic Python Orchestrator + 1-loop Reviewer cap; Python `ast` route/authz inventory for IDOR; diff-scoped AST mutation cap (≤25 mutants / 60s); added Linux/macOS/Windows (WSL2 + native) requirements & Minimum-Model Matrix.
 - **v0.3** — Incorporated Pass-1 adversarial review: hardened broker moved to Phase 1; irreversible redaction + sink-scoped vault; taint/capability separation and advisory Reviewer; predeclared Oracle Contracts and predicate library; variant replay + mutation testing; Finding state machine; concurrency semantics; network-layer scope enforcement; Jamie threat model; constrained CP-5; tier/checkpoint fixes; RACI & glossary; evaluation metrics; legal/licensing; tighter Phase 1 cut.
 - **v0.2** — Added Test, Quality, and Reviewer Engineers and Human Decision Checkpoints CP-1..CP-6.
 - **v0.1** — Initial architecture.

@@ -19,9 +19,9 @@ Instead of splitting offensive testing, defensive operations, and software quali
 
 ## Documentation
 
-- [**Architecture & Design Document (v0.4)**](docs/DESIGN.md) — System architecture, RACI & glossary, Finding state machine, predeclared Oracle Contracts, security/threat model of Jamie itself, Human Decision Checkpoints, Linux/macOS/Windows requirements & minimum-model matrix, lab spec, evaluation metrics, and phased roadmap.
+- [**Architecture & Design Document (v0.5)**](docs/DESIGN.md) — Python 3.12+ stdlib-first minimal-dependency spec (2 core packages), RACI & glossary, Finding state machine, predeclared Oracle Contracts, security/threat model of Jamie itself, Human Decision Checkpoints, Linux/macOS/Windows requirements & minimum-model matrix, lab spec, evaluation metrics, and phased roadmap.
 - [**Ecosystem Analysis**](docs/ECOSYSTEM_ANALYSIS.md) — Architectural review of open-source security AI agent repositories and the design patterns adopted into Jamie.
 
 ## Status
 
-**Design v0.4 — ready for Phase 1** (cross-platform: Linux, macOS, Windows WSL2; lab MVP scaffolding next).
+**Design v0.5 — ready for Phase 1** (Python 3.12+ stdlib-first; cross-platform: Linux, macOS, Windows WSL2; lab MVP scaffolding next).
