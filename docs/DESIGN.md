@@ -1,7 +1,7 @@
 # Jamie — Autonomous Active Defense & Hardening Swarm (Design Document)
 
 > **Project**: **Jamie** (`jamie`)  
-> **Version**: v0.5 — *Ready for Phase 1* (Python 3.12+ stdlib-first minimal-dependency spec, see [Changelog](#changelog))  
+> **Version**: v0.6 — *Ready for Phase 1* (Python 3.12+ stdlib-first, cross-platform spec, see [Changelog](#changelog))  
 > **Category**: Model-Agnostic, Closed-Loop Active Defense & Hardening Swarm  
 > **Scope**: Software, System Architecture, Infrastructure-as-Code, and Runtime Detection/Response
 
@@ -174,11 +174,11 @@ stateDiagram-v2
 ### 4.2 Concurrency & Coordination Semantics
 - **Event-sourced Blackboard**: all mutations are append-only events with **optimistic versioning**; current state is a projection. Phase 1 uses a deterministic queue; Phase 2 adds stigmergic priority/decay.
 - **Leased tasks**: agents claim work with a lease (TTL + heartbeat); expired leases return to the queue. Handlers are **idempotent**.
-- **Canonical dedup key**: `(asset_id, sink_symbol, file_path, CWE)`—derived deterministically from tool output (Semgrep/CodeQL sink) or Python `ast` enclosing function/route symbol (for authz/IDOR findings), never LLM free text.
+- **Canonical dedup key**: `(asset_id, sink_symbol, file_path, CWE)`—derived deterministically from tool output (Semgrep/CodeQL sink) or Python `ast` enclosing function/route symbol (for authz/IDOR findings), with `file_path` normalized via `PurePosixPath` (Windows/Linux parity), never LLM free text.
 - **Budgets**: per-finding retry, token, and wall-clock budgets; advisory Reviewer rework capped at **1 loop**; total remediation retries capped (default 3) before CP-6.
 - **Fan-out caps**: max concurrent agents per finding and per mission.
-- **Worktree isolation & path allowlists**: SWE and Test Engineer operate in separate worktree copies; the Test Oracle composes `base + TestSuitePatch + PatchCandidate` deterministically before running tests, and concurrent findings serialize through a rebase-and-retest step before CP-4. Tool Gateway enforces strict write guards:
-  - `TestSuitePatch`: may only create/modify `tests/**/test_*.py`.
+- **Worktree isolation, `base_commit_sha` & path allowlists**: SWE and Test Engineer operate in separate worktree copies; the Test Oracle composes `base + TestSuitePatch + PatchCandidate` deterministically before running tests. Every `PatchCandidate` pins its `base_commit_sha`: on CP-4 `APPROVE`, if `HEAD != base_commit_sha`, Jamie automatically runs `rebase -> Test Oracle -> Replay Oracle` before pushing (routing back to `REMEDIATING` on conflict or failure). Tool Gateway enforces strict `PurePosixPath` write guards:
+  - `TestSuitePatch`: may only create/modify files under `tests/` whose filename matches `test_*.py`.
   - `PatchCandidate`: **hard-denied** from editing `tests/**`, `conftest.py`, `pyproject.toml`, `setup.cfg`, `pytest.ini`, CI workflows, or Dockerfiles unless explicitly elevated via **CP-3**.
 
 ### 4.3 Dual-Track Discovery
@@ -238,7 +238,7 @@ oracle_contract:
   predicate: oob_canary            # from fixed library
   params:
     canary_ref: "oob_canary_1"     # opaque ID; ground-truth secret held by Oracle only
-    channel: dns|http
+    channel: http                  # Phase 1: http (stdlib http.server); Phase 2 adds udp dns
   evidence_required: [callback_log, request_trace]
   flake_policy: { runs: 3, min_pass: 3 }
   timeout_s: 60
@@ -247,7 +247,7 @@ oracle_contract:
 ### 5.2 Predicate Library (Phase 1 subset in bold)
 | Predicate | Proves | Verification Rule |
 | :--- | :--- | :--- |
-| **`oob_canary`** | Code/command execution, SSRF, blind injection | Jamie-generated high-entropy DNS/HTTP canary hit recorded by OOB listener |
+| **`oob_canary`** | Code/command execution, SSRF, blind injection | Jamie-generated high-entropy canary hit recorded by OOB listener (Phase 1: HTTP via stdlib `http.server`; Phase 2 adds UDP DNS via `socketserver.UDPServer`) |
 | **`canary_row` / `canary_file`** | Data read/write, SQLi, path traversal | Oracle-held high-entropy secret from `canary_ref` appears in captured response/output (read) or is created/mutated (write) |
 | **`cross_identity_differential`** | IDOR, broken authz | **2-step baseline + attack**: (1) `owner_identity` fetches `resource_ref` and Oracle confirms response contains `owner_identity`'s secret canary; (2) `attacker_identity` attempts access—passes iff attacker receives owner's canary (read IDOR) or mutates owner's state (write IDOR) |
 | `privileged_marker` | Privilege escalation | Action only possible as admin observed |
@@ -273,14 +273,15 @@ Bugs with no applicable predicate (e.g., subtle business logic) go to `NEEDS_HUM
 ## 6. Model Layer, Context & Supervision
 
 ### 6.1 Model Router
-- `ModelRouter` uses **thin native Python stdlib HTTP adapters** (`urllib.request` + `json` via `asyncio.to_thread`) covering: (1) any **OpenAI-compatible** endpoint (OpenAI, Ollama, vLLM, LM Studio, OpenRouter, Together, Azure), (2) **Anthropic Messages API**, and (3) **Google Gemini API**—zero heavy LLM SDK or wrapper bloat.
+- `ModelRouter` uses **thin native Python stdlib HTTP adapters** (`urllib.request` / `http.client` + `json` via `asyncio.to_thread`) covering: (1) any **OpenAI-compatible** endpoint (OpenAI, Ollama, vLLM, LM Studio, OpenRouter, Together, Azure), (2) **Anthropic Messages API**, and (3) **Google Gemini API**—zero heavy LLM SDK or wrapper bloat.
+- **Hardened HTTP client rules**: custom opener with `HTTPRedirectHandler` stripped (zero auto-redirects, preventing API-key leakage or host-allowlist bypass), mandatory `https://` for non-localhost endpoints, strict connect + read timeouts, and chunked/SSE stream reading for long-running reasoning calls.
 - Agents request **capability profiles** (`deep_reasoning`, `code_precision`, `fast_structured`, `local_private`) mapped in `models.yaml`.
 - **Constrained decoding** for structured outputs where supported (JSON-schema / grammar via vLLM guided decoding, Ollama `format`, provider structured-output modes), with Pydantic schema validation and bounded repair retries.
 - **Capability probe** (`jamie doctor` / startup check) verifies each configured model can satisfy its profile (tool calling, schema adherence, ≥32k context); a **minimum-model matrix** (§9.3) documents supported combinations.
 
 ### 6.2 Redaction & Secrets
 - **Irreversible redaction by default**: detected secrets, keys, and configured internal hostnames/CIDRs are replaced before any prompt leaves the host for a non-local model.
-- **Per-mission Secrets Vault & Wire-Level Injection**: fixture session tokens/headers needed by tools (e.g., `owner_identity`, `attacker_identity`) are injected **on the wire by the Egress Proxy or Gateway-hosted structured HTTP client** only into RoE-allowlisted sinks—never passed as raw secret bytes into sandbox container env vars or CLI argv. Models see opaque, per-mission **HMAC-salted handles** only.
+- **Per-mission Secrets Vault & Gateway-Hosted Injection**: fixture session tokens/headers needed by tools (e.g., `owner_identity`, `attacker_identity`) are injected **by the Gateway-hosted structured HTTP client** only into RoE-allowlisted sinks (working cleanly over both HTTP and HTTPS without TLS MITM)—never passed as raw secret bytes into sandbox container env vars or CLI argv. Models see opaque, per-mission **HMAC-salted handles** only.
 - Every vault access is recorded in the audit ledger.
 
 ### 6.3 Provider Policy Routing
@@ -297,12 +298,13 @@ Bugs with no applicable predicate (e.g., subtle business logic) go to `NEEDS_HUM
 
 ### 7.1 Rules of Engagement & Authorization
 `roe.yaml` is mandatory and validated before any mission:
-- **Signed authorization attestation**: asset owner, contact, testing window, legal basis, signature/approver identity.
+- **Signed authorization attestation**: asset owner, contact, testing window, legal basis, approver identity, and cryptographic signature verified via **OpenSSH `sshsig`** (`ssh-keygen -Y verify`, preinstalled on Linux, macOS, and Windows 11) for asymmetric signing or **HMAC-SHA256** (stdlib `hmac`) for local single-operator Phase 1 runs.
 - **Scope**: repos, images, URLs, domains, CIDRs; multi-identity fixtures for authz testing.
 - **Tier** and enabled **checkpoints**; rate limits; budgets.
 
 ### 7.2 Network & Scope Enforcement
-- Scope is enforced at the **network layer**: each sandbox routes through an **egress proxy/firewall** that allowlists **resolved IPs/ports**, blocks DNS rebinding and redirects to out-of-scope hosts, and denies all else.
+- **Cross-platform zero-egress (Phase 1)**: sandbox and `--lab` containers run on a **`docker network create --internal`** bridge (blocking all internet egress natively across Linux, macOS, and Windows Docker Desktop without relying on host `iptables`).
+- **Allowlisted external targets (Phase 2+)**: traffic routes through a dedicated **egress proxy** container that allowlists **resolved IPs/ports**, blocks DNS rebinding and redirects to out-of-scope hosts, and denies all else.
 - Tool-argument validation (URLs, nmap/nuclei flags) is **defense-in-depth**, not the primary control.
 
 ### 7.3 Hardened Sandbox Broker (Phase 1)
@@ -372,15 +374,15 @@ CP-5 is **always required** unless a **signed, narrowly scoped, rate-limited pla
 3. **Service (Phase 3)**: event-driven daemon reacting to commits, CVE/SBOM feeds, and alerts.
 
 ### 8.3 Lab Specification (`jamie run --lab`)
-- **Target app**: small Flask/FastAPI service with **3 seeded vulnerabilities**:
+- **Target app**: minimal **Flask** service running inside an isolated lab container (kept separate from Jamie's 2-package core so Semgrep's standard Python web rules fire realistically) with **3 seeded vulnerabilities**:
 
   | Vuln | Predicate |
   | :--- | :--- |
   | SQL injection | `canary_row` |
-  | OS command injection | `oob_canary` |
+  | OS command injection | `oob_canary` (HTTP channel) |
   | IDOR | `cross_identity_differential` (two fixture identities) |
 
-- **Infrastructure**: zero-egress Docker network, OOB canary service, seeded DB.
+- **Infrastructure**: `docker network create --internal` zero-egress bridge, stdlib HTTP OOB canary service, seeded SQLite DB.
 - **Telemetry (Phase 2)**: app + reverse-proxy logs and Falco events captured for Detection Oracle replay; versioned benign traffic corpus.
 - **Injection traps**: repo contains planted prompt-injection strings to continuously test §7.4.
 
@@ -395,16 +397,16 @@ Jamie is written in **Python 3.12+** with a **stdlib-first policy** to minimize 
   1. **`pydantic` (v2)** — strict untrusted-input validation + `model_json_schema()` generation for LLM constrained decoding.
   2. **`PyYAML`** — safe parsing (`yaml.safe_load`) of `roe.yaml`, `models.yaml`, and declarative agent configs (0 transitive dependencies). *(Optional future alternative: zero-dependency TOML via stdlib `tomllib`.)*
 - **Handled Directly by Python 3.12+ Standard Library (0 third-party packages)**:
-  - **Model Router HTTP & OOB Canary Listener**: `urllib.request`, `http.client`, `http.server`, `json` (replaces LiteLLM, Requests, FastAPI)
+  - **Model Router HTTP & OOB Canary Listener**: `urllib.request` (redirects disabled), `http.client`, `http.server`, `json` (replaces LiteLLM, Requests, FastAPI)
   - **Event-Sourced Blackboard & Persistence**: `sqlite3` in WAL mode (replaces SQLAlchemy/Alembic)
   - **Orchestrator, Leases & Concurrency**: `asyncio`, `dataclasses`, `enum` (replaces LangGraph/CrewAI/Celery)
-  - **Hash-Chained Audit Ledger & Vault Handles**: `hashlib` (SHA-256), `hmac`, `secrets`
+  - **Hash-Chained Audit Ledger, Vault Handles & Signing**: `hashlib` (SHA-256), `hmac`, `secrets` + built-in OpenSSH `ssh-keygen -Y verify` for asymmetric `roe.yaml`/playbook signatures
   - **Static Route/Authz Inventory & Diff-Scoped Mutation Testing**: `ast`, `difflib`, `tokenize` (replaces `mutmut`/`cosmic-ray`)
-  - **Sandbox Broker, Git Worktrees & Egress Checks**: `subprocess`, `pathlib`, `tempfile`, `socket`, `ipaddress` (replaces `docker-py`, `GitPython`)
+  - **Sandbox Broker, Git Worktrees & Egress Checks**: `subprocess`, `pathlib` (`PurePosixPath`), `tempfile`, `socket`, `ipaddress` (replaces `docker-py`, `GitPython`)
   - **CLI & Human Checkpoints**: `argparse`, `getpass`, `logging` (replaces Click/Typer/Rich)
 - **External Tools & Optional Extras (isolated from Jamie core)**:
   - *Security scanners* (Semgrep, Trivy, Checkov, etc.): invoked as isolated subprocesses/containers, never imported into Jamie's Python runtime.
-  - *Dev / Lab only*: `pytest` (dev tests); minimal lab target server (stdlib `http.server` or tiny container-isolated app).
+  - *Dev / Lab only*: `pytest` (dev tests); minimal Flask app inside the isolated `--lab` container only.
   - *Phase 2–3 optional extras*: `jamie[mcp]` (or stdlib JSON-RPC 2.0 over stdio/HTTP), `jamie[service]` (`psycopg` for PostgreSQL), `jamie[otel]` (OpenTelemetry).
 
 ### 9.2 System Requirements & Platform Support
@@ -514,6 +516,7 @@ All metrics are reported **per model profile** to substantiate model-agnostic cl
 ---
 
 ## Changelog
+- **v0.6** — Patched 6 stdlib/cross-platform architecture seams: hardened stdlib HTTP client (zero auto-redirects, HTTPS enforcement, strict timeouts, SSE streaming); HTTPS-safe Gateway-hosted credential injection + HTTP-only Phase 1 `oob_canary` (UDP DNS in Phase 2); OpenSSH `sshsig` / HMAC-SHA256 signing within the 2-package budget; portable `docker network create --internal` zero-egress + `PurePosixPath` dedup/test-path normalization across Windows/macOS/Linux; `base_commit_sha` stale-branch rebase+retest check on CP-4 `APPROVE`; aligned isolated `--lab` container on Flask.
 - **v0.5** — Locked Python 3.12+ stdlib-first minimal-dependency architecture (§6.1, §9.1): replaced LiteLLM, `docker-py`, `GitPython`, Click/Rich, `mutmut`, and SQLAlchemy with Python stdlib modules, capping Phase 1 core runtime dependencies to **2 packages** (`pydantic` + `PyYAML`).
 - **v0.4** — Incorporated Pass-2 adversarial review + cross-platform requirements: closed state-machine dead end on replay failure (`PATCH_CANDIDATE -> REMEDIATING`) + `ABORTED` & Tier-1 edges; opaque `canary_ref` ground-truth isolation + 2-step baseline/attack IDOR predicate + wire-level proxy credential injection; ephemeral patched-target containers for HTTP replay; SWE config-edit hard-denies + pure deterministic Python Orchestrator + 1-loop Reviewer cap; Python `ast` route/authz inventory for IDOR; diff-scoped AST mutation cap (≤25 mutants / 60s); added Linux/macOS/Windows (WSL2 + native) requirements & Minimum-Model Matrix.
 - **v0.3** — Incorporated Pass-1 adversarial review: hardened broker moved to Phase 1; irreversible redaction + sink-scoped vault; taint/capability separation and advisory Reviewer; predeclared Oracle Contracts and predicate library; variant replay + mutation testing; Finding state machine; concurrency semantics; network-layer scope enforcement; Jamie threat model; constrained CP-5; tier/checkpoint fixes; RACI & glossary; evaluation metrics; legal/licensing; tighter Phase 1 cut.
