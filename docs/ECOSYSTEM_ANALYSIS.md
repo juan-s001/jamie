@@ -4,7 +4,7 @@ A review of leading open-source security AI agent repositories on GitHub—what 
 
 ---
 
-## 1. Landscape Comparison
+## 1. Landscape Comparison *(GitHub snapshot: Dec 2026)*
 
 | Repository | Focus | Stack & License | Standout Architectural Patterns | Key Limitations / Gaps |
 | :--- | :--- | :--- | :--- | :--- |
@@ -38,7 +38,7 @@ Agents—especially smaller or local open-weight models—get stuck repeating fa
 - Track per-agent tool-call counts and repeated invocations.
 - When a threshold is hit (e.g., same tool >N times without state progress), automatically invoke a **Mentor/Supervisor check** (optionally routed to a stronger reasoning model) to inject alternative strategy guidance or abort the branch.
 
-### 5. AST-Aware Context Compaction (from *PentAGI*)
+### 5. Structured Context Compaction (from *PentAGI*)
 Security tools (nmap, Semgrep, HTTP dumps, build logs) produce massive outputs that blow up context windows.
 - Implement structured **tool-call-preserving compaction** (keeping recent tool-call/response pairs intact while summarizing older sections and truncating oversized raw tool outputs to disk artifacts referenced by path/ID).
 
