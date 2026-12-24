@@ -1,5 +1,10 @@
 # Jamie
 
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB.svg)](pyproject.toml)
+[![Core Deps: 2](https://img.shields.io/badge/core_deps-2_(pydantic%20%2B%20PyYAML)-2ea44f.svg)](pyproject.toml)
+[![CI](https://github.com/juan-s001/jamie/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+
 **Jamie** is a runnable, AI model-agnostic, closed-loop **Active Defense & Hardening Swarm** for software, system architectures, infrastructure-as-code, and runtime detection/response.
 
 ## Overview
@@ -24,50 +29,75 @@ Instead of splitting offensive testing, defensive operations, and software quali
 
 ```mermaid
 flowchart TB
-    Human["Human Operators (Signed roe.yaml & CP-1..CP-6 Approvals)"]
+    Human(["Human Operators\nSigned roe.yaml · CP-1..CP-6"])
 
     subgraph Control["Control Plane (Zero-LLM)"]
-        Orch["Deterministic Orchestrator (State Machine, Leases, Budgets)"]
-        BB["Hash-Chained Blackboard (SQLite WAL / PostgreSQL)"]
-        CP["Fail-Closed Checkpoint Manager (CP-1..CP-6)"]
+        direction LR
+        Orch["Deterministic Orchestrator\nState Machine · Leases · Budgets"]
+        BB[("Hash-Chained Blackboard\nSQLite WAL / PostgreSQL")]
+        CP{"Checkpoint Manager\nFail-Closed CP-1..CP-6"}
     end
 
     subgraph Swarm["Specialist Agent Swarm"]
-        Disco["Discovery & Strategy: Security Engineer, Systems Engineer, Red Team"]
-        Remed["Remediation & Quality: SWE Agent, Test Engineer, Quality Engineer"]
-        Def["Verification & Defense: Pen Tester, Blue Team"]
-        Adv["Advisory Only: Manager, Reviewer Engineer"]
+        direction LR
+        Disco["Discovery & Strategy\nSecurity · Systems · Red Team"]
+        Verify["Verification & Defense\nPen Tester · Blue Team"]
+        Remed["Remediation & Quality\nSWE · Test · Quality"]
+        Adv["Advisory (Read-Only)\nManager · Reviewer"]
     end
 
     subgraph Guard["Enforcement & Execution Boundary"]
-        Policy["PolicyEngine (Per-Role Allowlists & Egress Guard)"]
-        Oracles["Deterministic Oracles (Canary, AST Mutation, IaC, Detection, Quality)"]
-        Sandbox["Hardened Docker Sandbox (--internal, --cap-drop ALL, runsc/kata)"]
-        Router["Stdlib ModelRouter & Irreversible Redactor / SecretsVault"]
-        Active["Tier 3 Active Defense (Corroboration, Signed Playbooks, TTL Rollback)"]
+        direction TB
+        Policy["PolicyEngine & Egress Guard\nPer-Role Allowlists · IP/Punycode/6to4"]
+        subgraph Exec["Sandboxed Execution & Oracles"]
+            direction LR
+            Oracles["Deterministic Oracles\nCanary · AST Mutation · IaC · Detection"]
+            Sandbox["Hardened Docker Sandbox\n--internal · cap-drop ALL · runsc/kata"]
+            Router["Stdlib ModelRouter\nRedactor · SecretsVault"]
+            Active["Tier 3 Active Defense\nSigned Playbooks · TTL Rollback"]
+        end
     end
 
-    Human --> CP
-    Human --> Orch
+    Human ==>|authorize| Orch
+    Human ==>|approve / abort| CP
     Orch <--> BB
     CP <--> BB
 
     BB <--> Disco
+    BB <--> Verify
     BB <--> Remed
-    BB <--> Def
-    BB -. read-only .-> Adv
+    BB -.->|read-only| Adv
 
     Disco --> Policy
+    Verify --> Policy
     Remed --> Policy
-    Def --> Policy
-    Adv -. read-only .-> Policy
+    Adv -.->|read-only| Policy
 
     Policy --> Oracles
     Policy --> Sandbox
     Policy --> Router
     Policy --> Active
-    Oracles --> BB
-    Active --> CP
+
+    Oracles ==>|verified verdicts| BB
+    Active ==>|mandatory CP-5| CP
+
+    classDef human fill:#312e81,stroke:#818cf8,stroke-width:2px,color:#f8fafc
+    classDef control fill:#1e293b,stroke:#64748b,stroke-width:2px,color:#f8fafc
+    classDef discovery fill:#7f1d1d,stroke:#f87171,stroke-width:1.5px,color:#fef2f2
+    classDef defense fill:#064e3b,stroke:#34d399,stroke-width:1.5px,color:#ecfdf5
+    classDef remed fill:#78350f,stroke:#fbbf24,stroke-width:1.5px,color:#fffbeb
+    classDef advisory fill:#4c1d95,stroke:#c084fc,stroke-width:1.5px,stroke-dasharray:5 3,color:#faf5ff
+    classDef policy fill:#0f172a,stroke:#38bdf8,stroke-width:2px,color:#f0f9ff
+    classDef exec fill:#1e3a5f,stroke:#60a5fa,stroke-width:1.5px,color:#eff6ff
+
+    class Human human
+    class Orch,BB,CP control
+    class Disco discovery
+    class Verify defense
+    class Remed remed
+    class Adv advisory
+    class Policy policy
+    class Oracles,Sandbox,Router,Active exec
 ```
 
 ## Key Guarantees
