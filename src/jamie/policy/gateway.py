@@ -98,6 +98,16 @@ DEFAULT_ROLE_TOOLS: dict[str, frozenset[str]] = {
             "detection.replay_rule",
         }
     ),
+    "supply_chain_engineer": frozenset(
+        {
+            "repo.read_file",
+            "repo.search",
+            "blackboard.read",
+            "scanner.sca",
+        }
+    ),
+    "forensics_analyst": frozenset({"blackboard.read"}),
+    "compliance_analyst": frozenset({"blackboard.read"}),
 }
 
 _MUTATING_HTTP_VERBS: frozenset[str] = frozenset({"DELETE", "PUT", "PATCH"})
