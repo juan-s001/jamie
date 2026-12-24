@@ -1,0 +1,36 @@
+version: "1.0"
+profiles:
+  code_precision:
+    adapter: "openai_compat"          # openai_compat | anthropic | gemini
+    base_url: "http://127.0.0.1:11434/v1"
+    model: "qwen2.5-coder:32b"
+    local: true                       # true = local trust boundary; false = run irreversible redactor
+    constrained_decoding: "json_schema"
+    cost_per_1m_usd: { input: 0.0, output: 0.0 }
+    timeout_s: { connect: 5, read: 180 }
+  deep_reasoning:
+    adapter: "anthropic"
+    base_url: "https://api.anthropic.com"
+    model: "claude-sonnet-4-5"
+    api_key_env: "ANTHROPIC_API_KEY"
+    local: false
+    constrained_decoding: "tool_schema"
+    cost_per_1m_usd: { input: 3.0, output: 15.0 }
+    timeout_s: { connect: 5, read: 180 }
+  fast_structured:
+    adapter: "gemini"
+    base_url: "https://generativelanguage.googleapis.com"
+    model: "gemini-2.5-flash"
+    api_key_env: "GEMINI_API_KEY"
+    local: false
+    constrained_decoding: "json_schema"
+    cost_per_1m_usd: { input: 0.30, output: 2.50 }
+    timeout_s: { connect: 5, read: 90 }
+  local_private:
+    adapter: "openai_compat"
+    base_url: "http://127.0.0.1:8000/v1"
+    model: "Qwen/Qwen2.5-32B-Instruct"
+    local: true
+    constrained_decoding: "json_schema"
+    cost_per_1m_usd: { input: 0.0, output: 0.0 }
+    timeout_s: { connect: 5, read: 240 }
