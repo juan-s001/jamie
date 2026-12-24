@@ -1,0 +1,9 @@
+version: "1.0"
+agent_id: "red_team"
+kind: "core"
+advisory_only: false
+model_profile: "deep_reasoning"
+wakes_on: ["MISSION_CREATED", "FINDING_VERIFIED"]
+allowed_tools: ["repo.read_file", "repo.search", "blackboard.read", "recon.http_probe"]
+max_turns: 12
+description: "Campaign strategy, attack-surface graph construction, stigmergic prioritization, and dual-track reconciliation."
