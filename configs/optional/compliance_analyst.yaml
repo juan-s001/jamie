@@ -1,0 +1,9 @@
+version: "1.0"
+agent_id: "compliance_analyst"
+kind: "optional"
+advisory_only: true
+model_profile: "fast_structured"
+wakes_on: ["MISSION_STATE_CHANGED"]
+allowed_tools: ["blackboard.read"]
+max_turns: 6
+description: "Opt-in read-only compliance control mapping (OWASP/NIST/SOC2) analyst."

@@ -1,0 +1,120 @@
+"""Report exporters for Markdown, JSON, and SARIF 2.1.0 from Blackboard events."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from jamie.core.blackboard import Blackboard, ChainTamperError
+from jamie.core.schemas import EventType
+
+
+def _verify_chain_status(blackboard: Blackboard) -> tuple[bool, str | None]:
+    try:
+        blackboard.verify_chain()
+        return True, None
+    except ChainTamperError as exc:
+        return False, str(exc)
+
+
+def _collect_findings_summary(blackboard: Blackboard, mission_id: str) -> dict[str, dict[str, Any]]:
+    events = blackboard.list_events(mission_id=mission_id)
+    findings: dict[str, dict[str, Any]] = {}
+    for ev in events:
+        fid = ev.finding_id
+        if not fid:
+            continue
+        entry = findings.setdefault(
+            fid,
+            {
+                "finding_id": fid,
+                "state": "UNKNOWN",
+                "title": fid,
+                "file_path": "unknown",
+                "line_start": 1,
+                "cwe": None,
+                "events": 0,
+            },
+        )
+        entry["events"] += 1
+        if ev.event_type == EventType.CANDIDATE_CREATED:
+            entry["title"] = ev.payload.get("title", fid)
+            entry["file_path"] = ev.payload.get("file_path", "unknown")
+            entry["line_start"] = int(ev.payload.get("line_number", ev.payload.get("line_start", 1)))
+            entry["cwe"] = ev.payload.get("cwe")
+            entry["state"] = "CANDIDATE"
+        elif ev.event_type == EventType.FINDING_STATE_CHANGED:
+            entry["state"] = ev.payload.get("to_state", entry["state"])
+    return findings
+
+
+def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdown") -> str:
+    """Export mission findings and audit summary in `markdown`, `json`, or `sarif` (2.1.0)."""
+    findings_map = _collect_findings_summary(blackboard, mission_id)
+    findings = list(findings_map.values())
+    hash_ok, hash_err = _verify_chain_status(blackboard)
+
+    if fmt == "json":
+        return json.dumps(
+            {
+                "mission_id": mission_id,
+                "audit_chain_valid": hash_ok,
+                "audit_chain_error": hash_err,
+                "findings": findings,
+            },
+            indent=2,
+        )
+
+    if fmt == "sarif":
+        sarif: dict[str, Any] = {
+            "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "tool": {
+                        "driver": {
+                            "name": "Jamie",
+                            "version": "0.1.0",
+                            "informationUri": "https://github.com/juan-s001/jamie",
+                            "rules": [],
+                        }
+                    },
+                    "results": [
+                        {
+                            "ruleId": str(f.get("cwe") or "JAMIE-FINDING"),
+                            "level": "warning" if f["state"] not in ("VERIFIED", "ESCALATED") else "error",
+                            "message": {"text": f"[{f['state']}] {f['title']}"},
+                            "locations": [
+                                {
+                                    "physicalLocation": {
+                                        "artifactLocation": {"uri": str(f["file_path"])},
+                                        "region": {"startLine": int(f["line_start"])},
+                                    }
+                                }
+                            ],
+                        }
+                        for f in findings
+                    ],
+                }
+            ],
+        }
+        return json.dumps(sarif, indent=2)
+
+    if fmt == "markdown":
+        lines = [
+            f"# Jamie Mission Report: `{mission_id}`",
+            "",
+            f"- **Audit Hash Chain**: {'VALID' if hash_ok else f'INVALID ({hash_err})'}",
+            f"- **Total Findings**: {len(findings)}",
+            "",
+            "| Finding ID | State | CWE | Location | Title |",
+            "| :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for f in findings:
+            lines.append(
+                f"| `{f['finding_id']}` | `{f['state']}` | `{f.get('cwe') or '-'}` | "
+                f"`{f['file_path']}:{f['line_start']}` | {f['title']} |"
+            )
+        return "\n".join(lines) + "\n"
+
+    raise ValueError(f"Unsupported report format: {fmt!r} (expected markdown, json, or sarif)")

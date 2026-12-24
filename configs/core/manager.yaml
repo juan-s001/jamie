@@ -1,0 +1,9 @@
+version: "1.0"
+agent_id: "manager"
+kind: "core"
+advisory_only: true
+model_profile: "fast_structured"
+wakes_on: ["CHECKPOINT_RAISED", "FINDING_STATE_CHANGED"]
+allowed_tools: ["blackboard.read"]
+max_turns: 6
+description: "Read-only advisory mission coordinator; produces executive briefs and prioritization."

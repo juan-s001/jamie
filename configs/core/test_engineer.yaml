@@ -1,0 +1,9 @@
+version: "1.0"
+agent_id: "test_engineer"
+kind: "core"
+advisory_only: false
+model_profile: "code_precision"
+wakes_on: ["FINDING_VERIFIED", "PATCH_CANDIDATE_CREATED"]
+allowed_tools: ["repo.read", "worktree.edit_tests", "oracle.test", "oracle.mutation", "blackboard.read"]
+max_turns: 12
+description: "Regression test and diff-scoped mutation-testing specialist."

@@ -1,0 +1,9 @@
+version: "1.0"
+agent_id: "forensics_analyst"
+kind: "optional"
+advisory_only: true
+model_profile: "deep_reasoning"
+wakes_on: ["FINDING_STATE_CHANGED"]
+allowed_tools: ["blackboard.read"]
+max_turns: 8
+description: "Opt-in read-only timeline reconstruction and incident forensics analyst."

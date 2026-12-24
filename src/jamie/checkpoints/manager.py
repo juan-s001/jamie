@@ -1,0 +1,156 @@
+"""Fail-closed human checkpoint manager backed by the hash-chained Blackboard."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from jamie.core.blackboard import Blackboard
+from jamie.core.schemas import CheckpointAction, CheckpointId, EventType, StrictModel
+
+
+class CheckpointError(ValueError):
+    """Raised on invalid checkpoint operations."""
+
+
+class CheckpointRecord(StrictModel):
+    checkpoint_id: str
+    checkpoint_type: CheckpointId
+    mission_id: str
+    finding_id: str | None = None
+    summary: str
+    status: str = "PENDING"  # PENDING | RESOLVED | EXPIRED
+    action: CheckpointAction | None = None
+    actor: str | None = None
+    note: str | None = None
+    created_at_utc: str
+    expires_at_utc: str
+    resolved_at_utc: str | None = None
+
+
+class CheckpointManager:
+    """Manages CP-1 through CP-6 human checkpoints on the Blackboard (fail-closed on timeout)."""
+
+    def __init__(self, blackboard: Blackboard, *, mission_id: str) -> None:
+        self._bb = blackboard
+        self._mission_id = mission_id
+
+    def raise_checkpoint(
+        self,
+        *,
+        checkpoint_type: CheckpointId,
+        summary: str,
+        finding_id: str | None = None,
+        timeout_s: int = 3600,
+        actor: str = "orchestrator",
+        now_utc: datetime | None = None,
+    ) -> CheckpointRecord:
+        now = now_utc or datetime.now(UTC)
+        expires = now + timedelta(seconds=timeout_s)
+        cp_id = f"{checkpoint_type.value.lower()}-{uuid.uuid4().hex[:10]}"
+        record = CheckpointRecord(
+            checkpoint_id=cp_id,
+            checkpoint_type=checkpoint_type,
+            mission_id=self._mission_id,
+            finding_id=finding_id,
+            summary=summary,
+            status="PENDING",
+            created_at_utc=now.isoformat().replace("+00:00", "Z"),
+            expires_at_utc=expires.isoformat().replace("+00:00", "Z"),
+        )
+        self._bb.append_event(
+            mission_id=self._mission_id,
+            actor=actor,
+            event_type=EventType.CHECKPOINT_RAISED,
+            payload=record.model_dump(mode="json"),
+            finding_id=finding_id,
+        )
+        return record
+
+    def list_checkpoints(self, *, pending_only: bool = False) -> list[CheckpointRecord]:
+        events = self._bb.list_events(mission_id=self._mission_id)
+        by_id: dict[str, CheckpointRecord] = {}
+        for ev in events:
+            if ev.event_type == EventType.CHECKPOINT_RAISED:
+                rec = CheckpointRecord.model_validate(ev.payload)
+                by_id[rec.checkpoint_id] = rec
+            elif ev.event_type == EventType.CHECKPOINT_RESOLVED:
+                cp_id = str(ev.payload.get("checkpoint_id", ""))
+                if cp_id in by_id:
+                    by_id[cp_id] = by_id[cp_id].model_copy(
+                        update={
+                            "status": ev.payload.get("status", "RESOLVED"),
+                            "action": CheckpointAction(ev.payload["action"]) if ev.payload.get("action") else None,
+                            "actor": ev.payload.get("actor"),
+                            "note": ev.payload.get("note"),
+                            "resolved_at_utc": ev.payload.get("resolved_at_utc"),
+                        }
+                    )
+        records = list(by_id.values())
+        if pending_only:
+            return [r for r in records if r.status == "PENDING"]
+        return records
+
+    def get_checkpoint(self, checkpoint_id: str) -> CheckpointRecord:
+        for rec in self.list_checkpoints():
+            if rec.checkpoint_id == checkpoint_id:
+                return rec
+        raise CheckpointError(f"Unknown checkpoint_id: {checkpoint_id!r}")
+
+    def resolve_checkpoint(
+        self,
+        *,
+        checkpoint_id: str,
+        action: CheckpointAction,
+        actor: str,
+        note: str | None = None,
+        now_utc: datetime | None = None,
+    ) -> CheckpointRecord:
+        rec = self.get_checkpoint(checkpoint_id)
+        if rec.status != "PENDING":
+            raise CheckpointError(f"Checkpoint {checkpoint_id!r} is already {rec.status}")
+        if not actor or actor.startswith("agent.") or actor.startswith("untrusted"):
+            raise CheckpointError(f"Checkpoints can only be resolved by an authenticated human actor (got {actor!r})")
+
+        now = now_utc or datetime.now(UTC)
+        resolved_ts = now.isoformat().replace("+00:00", "Z")
+        self._bb.append_event(
+            mission_id=self._mission_id,
+            actor=actor,
+            event_type=EventType.CHECKPOINT_RESOLVED,
+            payload={
+                "checkpoint_id": checkpoint_id,
+                "status": "RESOLVED",
+                "action": action.value,
+                "actor": actor,
+                "note": note,
+                "resolved_at_utc": resolved_ts,
+            },
+            finding_id=rec.finding_id,
+        )
+        return self.get_checkpoint(checkpoint_id)
+
+    def expire_overdue(self, *, now_utc: datetime | None = None) -> list[CheckpointRecord]:
+        """Fail-closed expiry: any pending checkpoint past expires_at_utc resolves as EXPIRED + ABORT."""
+        now = now_utc or datetime.now(UTC)
+        expired: list[CheckpointRecord] = []
+        for rec in self.list_checkpoints(pending_only=True):
+            exp_dt = datetime.fromisoformat(rec.expires_at_utc.replace("Z", "+00:00"))
+            if now > exp_dt:
+                resolved_ts = now.isoformat().replace("+00:00", "Z")
+                self._bb.append_event(
+                    mission_id=self._mission_id,
+                    actor="orchestrator.timeout",
+                    event_type=EventType.CHECKPOINT_RESOLVED,
+                    payload={
+                        "checkpoint_id": rec.checkpoint_id,
+                        "status": "EXPIRED",
+                        "action": CheckpointAction.ABORT.value,
+                        "actor": "orchestrator.timeout",
+                        "note": "Checkpoint expired; fail-closed ABORT applied.",
+                        "resolved_at_utc": resolved_ts,
+                    },
+                    finding_id=rec.finding_id,
+                )
+                expired.append(self.get_checkpoint(rec.checkpoint_id))
+        return expired

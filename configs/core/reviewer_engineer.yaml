@@ -1,0 +1,9 @@
+version: "1.0"
+agent_id: "reviewer_engineer"
+kind: "core"
+advisory_only: true
+model_profile: "deep_reasoning"
+wakes_on: ["PATCH_CANDIDATE_CREATED"]
+allowed_tools: ["repo.read", "blackboard.read"]
+max_turns: 8
+description: "Read-only advisory code reviewer; emits ReviewNote without state-transition authority."

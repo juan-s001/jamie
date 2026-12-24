@@ -1,0 +1,9 @@
+version: "1.0"
+agent_id: "security_engineer"
+kind: "core"
+advisory_only: false
+model_profile: "deep_reasoning"
+wakes_on: ["MISSION_CREATED"]
+allowed_tools: ["repo.read", "repo.search", "scanner.semgrep", "scanner.purpleguard", "blackboard.read"]
+max_turns: 12
+description: "Static analysis, AST route inventory, and remediation specification producer."

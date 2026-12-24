@@ -1,0 +1,9 @@
+version: "1.0"
+agent_id: "supply_chain_engineer"
+kind: "optional"
+advisory_only: false
+model_profile: "fast_structured"
+wakes_on: ["MISSION_CREATED"]
+allowed_tools: ["repo.read", "scanner.sca", "blackboard.read"]
+max_turns: 10
+description: "Opt-in SBOM, dependency, and CI workflow hardening specialist."
