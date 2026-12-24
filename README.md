@@ -20,6 +20,56 @@ Instead of splitting offensive testing, defensive operations, and software quali
 
 *Optional opt-in YAML specialists (off by default to prevent sprawl)*: `supply_chain_engineer`, `forensics_analyst`, and `compliance_analyst`.
 
+## Architecture
+
+```mermaid
+flowchart TB
+    Human["Human Operators (Signed roe.yaml & CP-1..CP-6 Approvals)"]
+
+    subgraph Control["Control Plane (Zero-LLM)"]
+        Orch["Deterministic Orchestrator (State Machine, Leases, Budgets)"]
+        BB["Hash-Chained Blackboard (SQLite WAL / PostgreSQL)"]
+        CP["Fail-Closed Checkpoint Manager (CP-1..CP-6)"]
+    end
+
+    subgraph Swarm["Specialist Agent Swarm"]
+        Disco["Discovery & Strategy: Security Engineer, Systems Engineer, Red Team"]
+        Remed["Remediation & Quality: SWE Agent, Test Engineer, Quality Engineer"]
+        Def["Verification & Defense: Pen Tester, Blue Team"]
+        Adv["Advisory Only: Manager, Reviewer Engineer"]
+    end
+
+    subgraph Guard["Enforcement & Execution Boundary"]
+        Policy["PolicyEngine (Per-Role Allowlists & Egress Guard)"]
+        Oracles["Deterministic Oracles (Canary, AST Mutation, IaC, Detection, Quality)"]
+        Sandbox["Hardened Docker Sandbox (--internal, --cap-drop ALL, runsc/kata)"]
+        Router["Stdlib ModelRouter & Irreversible Redactor / SecretsVault"]
+        Active["Tier 3 Active Defense (Corroboration, Signed Playbooks, TTL Rollback)"]
+    end
+
+    Human --> CP
+    Human --> Orch
+    Orch <--> BB
+    CP <--> BB
+
+    BB <--> Disco
+    BB <--> Remed
+    BB <--> Def
+    BB -. read-only .-> Adv
+
+    Disco --> Policy
+    Remed --> Policy
+    Def --> Policy
+    Adv -. read-only .-> Policy
+
+    Policy --> Oracles
+    Policy --> Sandbox
+    Policy --> Router
+    Policy --> Active
+    Oracles --> BB
+    Active --> CP
+```
+
 ## Key Guarantees
 
 - **No Oracle Proof, No Verified Finding** — Predeclared non-LLM verification predicates (`oob_canary`, `canary_row`, `cross_identity_differential`), diff-scoped stdlib `ast` mutation checks, IaC/Detection/Quality oracles, and deterministic variant replay.
