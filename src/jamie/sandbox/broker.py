@@ -61,6 +61,9 @@ def _validate_image(image: str, *, allow_unpinned: bool = False) -> str:
     return image
 
 
+ALLOWED_SANDBOX_RUNTIMES: frozenset[str] = frozenset({"runc", "runsc", "kata-runtime"})
+
+
 def build_docker_run_args(
     *,
     image: str,
@@ -73,6 +76,7 @@ def build_docker_run_args(
     detach: bool = False,
     allow_unpinned: bool = False,
     interactive_stdin: bool = False,
+    runtime: str | None = None,
 ) -> list[str]:
     """Construct hardened `docker run` argument vector (never invoked via a shell)."""
     lim = limits or SandboxLimits()
@@ -80,8 +84,12 @@ def build_docker_run_args(
 
     if network != "none":
         _validate_identifier(network, "network")
+    if runtime is not None and runtime not in ALLOWED_SANDBOX_RUNTIMES:
+        raise SandboxError(f"Unsupported sandbox runtime: {runtime!r}")
 
     args: list[str] = ["docker", "run", "--rm"]
+    if runtime is not None:
+        args.extend(["--runtime", runtime])
     if detach:
         args.append("-d")
     if interactive_stdin:
