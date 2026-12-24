@@ -1,0 +1,154 @@
+"""VerificationOracle, TestOracle, and ReplayOracle runners."""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+
+from jamie.core.artifacts import ArtifactStore
+from jamie.core.blackboard import Blackboard
+from jamie.core.schemas import EventType, StrictModel
+from jamie.models.redactor import Redactor
+from jamie.oracles.mutation import MutationReport
+from jamie.oracles.predicates import PredicateVerdict
+
+
+class TestOracleResult(StrictModel):
+    __test__ = False
+    passed: bool
+    returncode: int
+    stdout_ref: str | None = None
+    stderr_ref: str | None = None
+    mutation: MutationReport | None = None
+
+
+class ReplayResult(StrictModel):
+    patch_holds: bool
+    variants_tested: int
+    failed_variant: str | None = None
+    verdicts: list[PredicateVerdict]
+
+
+class VerificationOracle:
+    """Executes deterministic verification predicates and logs scrubbed evidence."""
+
+    def __init__(
+        self,
+        *,
+        mission_id: str,
+        blackboard: Blackboard,
+        artifacts: ArtifactStore,
+        redactor: Redactor | None = None,
+    ) -> None:
+        self._mission_id = mission_id
+        self._bb = blackboard
+        self._artifacts = artifacts
+        self._redactor = redactor or Redactor()
+
+    def record_verdict(
+        self,
+        *,
+        finding_id: str,
+        verdict: PredicateVerdict,
+        raw_evidence: str,
+        expected_finding_ver: int | None = None,
+    ) -> PredicateVerdict:
+        scrubbed = self._redactor.scrub_canaries(raw_evidence)
+        evidence_hash = self._artifacts.put_bytes(scrubbed.encode("utf-8"))
+        updated = verdict.model_copy(update={"evidence_hash": evidence_hash})
+        self._bb.append_event(
+            mission_id=self._mission_id,
+            event_type=EventType.ORACLE_PASSED if updated.verified else EventType.ORACLE_FAILED,
+            actor="oracle.verification",
+            payload=updated.model_dump(mode="json"),
+            finding_id=finding_id,
+            expected_finding_ver=expected_finding_ver,
+        )
+        return updated
+
+
+class TestOracle:
+    """Runs test suites via subprocess (shell=False) and captures scrubbed artifacts."""
+
+    __test__ = False
+
+    def __init__(
+        self,
+        *,
+        artifacts: ArtifactStore,
+        redactor: Redactor | None = None,
+    ) -> None:
+        self._artifacts = artifacts
+        self._redactor = redactor or Redactor()
+
+    def run_command(
+        self,
+        command: list[str],
+        *,
+        cwd: Path,
+        timeout_s: int = 120,
+    ) -> TestOracleResult:
+        if not command:
+            raise ValueError("Test command must not be empty")
+        proc = subprocess.run(
+            command,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        out_hash = self._artifacts.put_bytes(self._redactor.scrub_canaries(proc.stdout).encode("utf-8"))
+        err_hash = self._artifacts.put_bytes(self._redactor.scrub_canaries(proc.stderr).encode("utf-8"))
+        return TestOracleResult(
+            passed=proc.returncode == 0,
+            returncode=proc.returncode,
+            stdout_ref=out_hash,
+            stderr_ref=err_hash,
+        )
+
+
+def deterministic_variants(base_input: str) -> list[tuple[str, str]]:
+    """Generate deterministic non-destructive input normalization variants for replay checks."""
+    return [
+        ("original", base_input),
+        ("trimmed", base_input.strip()),
+        ("padded_whitespace", f" {base_input} "),
+        ("uppercase", base_input.upper()),
+        ("lowercase", base_input.lower()),
+    ]
+
+
+class ReplayOracle:
+    """Replays verification probes + deterministic variants against a patched target."""
+
+    def verify_fix(
+        self,
+        *,
+        base_input: str,
+        probe_fn: Callable[[str], PredicateVerdict],
+        extra_variant: str | None = None,
+    ) -> ReplayResult:
+        variants = deterministic_variants(base_input)
+        if extra_variant is not None:
+            variants.append(("followup_variant", extra_variant))
+
+        verdicts: list[PredicateVerdict] = []
+        for label, value in variants:
+            verdict = probe_fn(value)
+            verdicts.append(verdict)
+            if verdict.verified:
+                return ReplayResult(
+                    patch_holds=False,
+                    variants_tested=len(verdicts),
+                    failed_variant=label,
+                    verdicts=verdicts,
+                )
+
+        return ReplayResult(
+            patch_holds=True,
+            variants_tested=len(verdicts),
+            failed_variant=None,
+            verdicts=verdicts,
+        )

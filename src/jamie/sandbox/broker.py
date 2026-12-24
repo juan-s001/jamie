@@ -297,7 +297,11 @@ class SandboxBroker:
         if identity_secret_ref:
             if self._vault is None:
                 raise SandboxError("SecretsVault is required when identity_secret_ref is specified")
-            token = self._vault.resolve(identity_secret_ref)
+            token = self._vault.resolve_for_sink(
+                identity_secret_ref,
+                sink_url=url,
+                actor="sandbox.gateway_http",
+            )
             req_headers["Authorization"] = f"Bearer {token}"
 
         payload = json.dumps(
