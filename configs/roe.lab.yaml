@@ -1,0 +1,44 @@
+version: "1.0"
+mission_id: "jamie-local-lab"
+authorization:
+  asset_owner: "Jamie Local Lab"
+  contact: "lab@localhost"
+  window_utc:
+    start: "2026-01-01T00:00:00Z"
+    end: "2027-12-31T23:59:59Z"
+  legal_basis: "Local isolated sandbox lab testing"
+  signature:
+    scheme: "hmac-sha256"
+    signer: "jamie-lab"
+    value: ""
+autonomy:
+  tier: 2
+  checkpoints: ["CP-2", "CP-4", "CP-6"]
+  always_confirm_exploits: false
+  checkpoint_timeout_s: 3600
+  optional_agents: []
+scope:
+  repos: ["./lab/app"]
+  urls: ["http://127.0.0.1:8080", "http://lab-target:8080"]
+  network_mode: "docker_internal"
+budgets:
+  max_retries_per_finding: 3
+  max_tokens_per_finding: 120000
+  max_cost_usd_mission: 5.0
+fixtures:
+  identities:
+    user_a:
+      vault_secret_env: "JAMIE_LAB_USER_A_TOKEN"
+    user_b:
+      vault_secret_env: "JAMIE_LAB_USER_B_TOKEN"
+  resources:
+    record_1:
+      path: "/api/records/1"
+      owner: "user_a"
+      canary_ref: "canary_record_1"
+  canaries:
+    canary_row:
+      vault_secret_env: "JAMIE_LAB_CANARY_ROW"
+    oob_http:
+      channel: "http"
+      listener: "http://lab-canary:9001"
