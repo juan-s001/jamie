@@ -1,0 +1,9 @@
+# PurpleGuard configuration for Jamie repository self-scans.
+
+[sast.per_file_ignores]
+# Intentional vulnerable lab app & prompt-injection/safety test fixtures
+"lab/app/**" = ["*"]
+"tests/fixtures/**" = ["*"]
+
+[gate]
+fail_on = "high"

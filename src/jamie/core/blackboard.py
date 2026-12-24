@@ -1,0 +1,405 @@
+"""Event-sourced SQLite WAL Blackboard with SHA-256 hash-chained audit ledger and task leases."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from jamie.core.schemas import EventRecord, EventType, NegativeFact, utc_now_iso
+
+GENESIS_HASH = "0" * 64
+
+_SCHEMA_SQL = """
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+PRAGMA synchronous=FULL;
+
+CREATE TABLE IF NOT EXISTS events (
+    seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id       TEXT NOT NULL UNIQUE,
+    mission_id     TEXT NOT NULL,
+    finding_id     TEXT,
+    finding_ver    INTEGER,
+    actor          TEXT NOT NULL,
+    event_type     TEXT NOT NULL,
+    payload_json   TEXT NOT NULL,
+    ts_utc         TEXT NOT NULL,
+    prev_hash      TEXT NOT NULL,
+    entry_hash     TEXT NOT NULL UNIQUE,
+    UNIQUE (finding_id, finding_ver),
+    CHECK (
+        (finding_id IS NULL AND finding_ver IS NULL)
+        OR (finding_id IS NOT NULL AND finding_ver IS NOT NULL AND finding_ver >= 1)
+    )
+);
+
+CREATE TABLE IF NOT EXISTS leases (
+    task_key       TEXT PRIMARY KEY,
+    holder_agent   TEXT NOT NULL,
+    lease_token    TEXT NOT NULL,
+    expires_at_utc TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_mission_seq ON events(mission_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_finding_ver ON events(finding_id, finding_ver);
+"""
+
+
+class ChainTamperError(RuntimeError):
+    """Raised when the SHA-256 event hash chain fails verification."""
+
+
+class ConcurrencyConflictError(RuntimeError):
+    """Raised when an optimistic finding_ver conflict occurs."""
+
+
+def canonical_json(data: Any) -> str:
+    """Deterministic UTF-8 JSON serialization matching §10.1."""
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def compute_entry_hash(
+    *,
+    prev_hash: str,
+    seq: int,
+    event_id: str,
+    mission_id: str,
+    finding_id: str | None,
+    finding_ver: int | None,
+    actor: str,
+    event_type: str,
+    payload_json: str,
+    ts_utc: str,
+) -> str:
+    """Compute SHA-256(prev_hash || canonical_json(fields)) per §10.1."""
+    envelope = canonical_json(
+        {
+            "seq": seq,
+            "event_id": event_id,
+            "mission_id": mission_id,
+            "finding_id": finding_id,
+            "finding_ver": finding_ver,
+            "actor": actor,
+            "event_type": event_type,
+            "payload_json": payload_json,
+            "ts_utc": ts_utc,
+        }
+    )
+    return hashlib.sha256(f"{prev_hash}{envelope}".encode("utf-8")).hexdigest()
+
+
+class Blackboard:
+    """Append-only event-sourced Blackboard backed by SQLite WAL."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(db_path), isolation_level=None)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.executescript(_SCHEMA_SQL)
+        if os.name == "posix" and db_path.exists():
+            os.chmod(db_path, 0o600)
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> Blackboard:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def append_event(
+        self,
+        *,
+        mission_id: str,
+        actor: str,
+        event_type: EventType,
+        payload: dict[str, Any],
+        finding_id: str | None = None,
+        expected_finding_ver: int | None = None,
+        ts_utc: str | None = None,
+    ) -> EventRecord:
+        """Atomically append a hash-chained event with optional optimistic finding versioning."""
+        event_id = uuid.uuid4().hex
+        ts = ts_utc or utc_now_iso()
+        payload_json = canonical_json(payload)
+
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._conn.execute(
+                "SELECT seq, entry_hash FROM events ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            prev_hash = row["entry_hash"] if row is not None else GENESIS_HASH
+            next_seq = (row["seq"] + 1) if row is not None else 1
+
+            finding_ver: int | None = None
+            if finding_id is not None:
+                ver_row = self._conn.execute(
+                    "SELECT COALESCE(MAX(finding_ver), 0) AS max_ver FROM events WHERE finding_id = ?",
+                    (finding_id,),
+                ).fetchone()
+                current_ver = int(ver_row["max_ver"])
+                if expected_finding_ver is not None and current_ver != expected_finding_ver:
+                    raise ConcurrencyConflictError(
+                        f"Finding {finding_id} version mismatch: expected {expected_finding_ver}, actual {current_ver}"
+                    )
+                finding_ver = current_ver + 1
+            elif expected_finding_ver is not None:
+                raise ValueError("expected_finding_ver requires finding_id")
+
+            entry_hash = compute_entry_hash(
+                prev_hash=prev_hash,
+                seq=next_seq,
+                event_id=event_id,
+                mission_id=mission_id,
+                finding_id=finding_id,
+                finding_ver=finding_ver,
+                actor=actor,
+                event_type=event_type.value,
+                payload_json=payload_json,
+                ts_utc=ts,
+            )
+
+            self._conn.execute(
+                """
+                INSERT INTO events (
+                    seq, event_id, mission_id, finding_id, finding_ver,
+                    actor, event_type, payload_json, ts_utc, prev_hash, entry_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    next_seq,
+                    event_id,
+                    mission_id,
+                    finding_id,
+                    finding_ver,
+                    actor,
+                    event_type.value,
+                    payload_json,
+                    ts,
+                    prev_hash,
+                    entry_hash,
+                ),
+            )
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+        return EventRecord(
+            seq=next_seq,
+            event_id=event_id,
+            mission_id=mission_id,
+            finding_id=finding_id,
+            finding_ver=finding_ver,
+            actor=actor,
+            event_type=event_type,
+            payload=json.loads(payload_json),
+            ts_utc=ts,
+            prev_hash=prev_hash,
+            entry_hash=entry_hash,
+        )
+
+    def list_events(
+        self,
+        *,
+        mission_id: str | None = None,
+        finding_id: str | None = None,
+    ) -> list[EventRecord]:
+        if mission_id is not None and finding_id is not None:
+            rows = self._conn.execute(
+                "SELECT * FROM events WHERE mission_id = ? AND finding_id = ? ORDER BY seq ASC",
+                (mission_id, finding_id),
+            ).fetchall()
+        elif mission_id is not None:
+            rows = self._conn.execute(
+                "SELECT * FROM events WHERE mission_id = ? ORDER BY seq ASC",
+                (mission_id,),
+            ).fetchall()
+        elif finding_id is not None:
+            rows = self._conn.execute(
+                "SELECT * FROM events WHERE finding_id = ? ORDER BY seq ASC",
+                (finding_id,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM events ORDER BY seq ASC",
+            ).fetchall()
+        return [
+            EventRecord(
+                seq=int(r["seq"]),
+                event_id=r["event_id"],
+                mission_id=r["mission_id"],
+                finding_id=r["finding_id"],
+                finding_ver=r["finding_ver"],
+                actor=r["actor"],
+                event_type=EventType(r["event_type"]),
+                payload=json.loads(r["payload_json"]),
+                ts_utc=r["ts_utc"],
+                prev_hash=r["prev_hash"],
+                entry_hash=r["entry_hash"],
+            )
+            for r in rows
+        ]
+
+    def verify_chain(self) -> int:
+        """Verify the complete SHA-256 event hash chain. Returns verified event count."""
+        rows = self._conn.execute("SELECT * FROM events ORDER BY seq ASC").fetchall()
+        expected_prev = GENESIS_HASH
+        for row in rows:
+            if row["prev_hash"] != expected_prev:
+                raise ChainTamperError(
+                    f"Hash chain broken at seq={row['seq']}: prev_hash mismatch"
+                )
+            recomputed = compute_entry_hash(
+                prev_hash=row["prev_hash"],
+                seq=int(row["seq"]),
+                event_id=row["event_id"],
+                mission_id=row["mission_id"],
+                finding_id=row["finding_id"],
+                finding_ver=row["finding_ver"],
+                actor=row["actor"],
+                event_type=row["event_type"],
+                payload_json=row["payload_json"],
+                ts_utc=row["ts_utc"],
+            )
+            if recomputed != row["entry_hash"]:
+                raise ChainTamperError(
+                    f"Hash chain tampered at seq={row['seq']}: entry_hash mismatch"
+                )
+            expected_prev = row["entry_hash"]
+        return len(rows)
+
+    def acquire_lease(
+        self,
+        *,
+        task_key: str,
+        holder_agent: str,
+        ttl_s: int = 120,
+        now_utc: datetime | None = None,
+    ) -> str | None:
+        """Attempt to claim a task lease; reclaims expired leases automatically."""
+        now = now_utc or datetime.now(UTC)
+        now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        expires_iso = (now + timedelta(seconds=ttl_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        token = secrets.token_hex(16)
+
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._conn.execute(
+                "DELETE FROM leases WHERE task_key = ? AND expires_at_utc <= ?",
+                (task_key, now_iso),
+            )
+            existing = self._conn.execute(
+                "SELECT lease_token FROM leases WHERE task_key = ?",
+                (task_key,),
+            ).fetchone()
+            if existing is not None:
+                self._conn.execute("COMMIT")
+                return None
+            self._conn.execute(
+                "INSERT INTO leases (task_key, holder_agent, lease_token, expires_at_utc) VALUES (?, ?, ?, ?)",
+                (task_key, holder_agent, token, expires_iso),
+            )
+            self._conn.execute("COMMIT")
+            return token
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def renew_lease(
+        self,
+        *,
+        task_key: str,
+        lease_token: str,
+        ttl_s: int = 120,
+        now_utc: datetime | None = None,
+    ) -> bool:
+        now = now_utc or datetime.now(UTC)
+        expires_iso = (now + timedelta(seconds=ttl_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = self._conn.execute(
+                "UPDATE leases SET expires_at_utc = ? WHERE task_key = ? AND lease_token = ?",
+                (expires_iso, task_key, lease_token),
+            )
+            self._conn.execute("COMMIT")
+            return cur.rowcount == 1
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def release_lease(self, *, task_key: str, lease_token: str) -> bool:
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = self._conn.execute(
+                "DELETE FROM leases WHERE task_key = ? AND lease_token = ?",
+                (task_key, lease_token),
+            )
+            self._conn.execute("COMMIT")
+            return cur.rowcount == 1
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def reclaim_expired_leases(self, now_utc: datetime | None = None) -> int:
+        now = now_utc or datetime.now(UTC)
+        now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = self._conn.execute(
+                "DELETE FROM leases WHERE expires_at_utc <= ?",
+                (now_iso,),
+            )
+            self._conn.execute("COMMIT")
+            return cur.rowcount
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def record_negative_fact(
+        self,
+        *,
+        mission_id: str,
+        actor: str,
+        fact: NegativeFact,
+        finding_id: str | None = None,
+    ) -> EventRecord:
+        return self.append_event(
+            mission_id=mission_id,
+            actor=actor,
+            event_type=EventType.NEGATIVE_FACT_RECORDED,
+            payload=fact.model_dump(),
+            finding_id=finding_id,
+        )
+
+    def has_negative_fact(
+        self,
+        *,
+        mission_id: str,
+        asset_id: str,
+        endpoint: str,
+        cwe: str,
+        payload_hash: str,
+    ) -> bool:
+        events = self.list_events(mission_id=mission_id)
+        for ev in events:
+            if ev.event_type != EventType.NEGATIVE_FACT_RECORDED:
+                continue
+            p = ev.payload
+            if (
+                p.get("asset_id") == asset_id
+                and p.get("endpoint") == endpoint
+                and p.get("cwe") == cwe
+                and p.get("payload_hash") == payload_hash
+            ):
+                return True
+        return False
