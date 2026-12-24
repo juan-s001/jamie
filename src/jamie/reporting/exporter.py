@@ -44,7 +44,7 @@ def _collect_findings_summary(blackboard: Blackboard, mission_id: str) -> dict[s
             entry["cwe"] = ev.payload.get("cwe")
             entry["state"] = "CANDIDATE"
         elif ev.event_type == EventType.FINDING_STATE_CHANGED:
-            entry["state"] = ev.payload.get("to_state", entry["state"])
+            entry["state"] = ev.payload.get("to") or ev.payload.get("to_state") or entry["state"]
     return findings
 
 

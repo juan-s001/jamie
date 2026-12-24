@@ -434,3 +434,11 @@ class DeterministicOrchestrator:
             self._mission.cost_usd += float(ev.payload.get("cost_usd", 0.0))
             if ev.finding_id and ev.finding_id in self._mission.findings:
                 self._mission.findings[ev.finding_id].tokens_used += int(ev.payload.get("total_tokens", 0))
+
+        if (
+            ev.finding_id is not None
+            and ev.finding_ver is not None
+            and ev.finding_id in self._mission.findings
+        ):
+            proj = self._mission.findings[ev.finding_id]
+            proj.version = max(proj.version, ev.finding_ver)
