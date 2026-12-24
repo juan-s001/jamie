@@ -1,7 +1,7 @@
 # Jamie — Autonomous Active Defense & Hardening Swarm (Design Document)
 
 > **Project**: **Jamie** (`jamie`)  
-> **Version**: v1.1 — *Design Baseline (Ready for Phase 1)* (see [Changelog](#changelog))  
+> **Version**: v1.2 — *Design Baseline (Ready for Phase 1)* (see [Changelog](#changelog))  
 > **Category**: Model-Agnostic, Closed-Loop Active Defense & Hardening Swarm  
 > **Scope**: Software, System Architecture, Infrastructure-as-Code, and Runtime Detection/Response
 
@@ -9,7 +9,7 @@
 1. [Vision, Principles & Non-Goals](#1-vision-principles--non-goals)
 2. [High-Level System Architecture](#2-high-level-system-architecture)
 3. [Agent Roster, Responsibilities & Glossary](#3-agent-roster-responsibilities--glossary)
-4. [Blackboard, Finding Lifecycle & Concurrency](#4-blackboard-finding-lifecycle--concurrency)
+4. [Blackboard, Lifecycles & Concurrency](#4-blackboard-lifecycles--concurrency)
 5. [Verification Oracles](#5-verification-oracles)
 6. [Model Layer, Context & Supervision](#6-model-layer-context--supervision)
 7. [Security, Sandboxing & Trust](#7-security-sandboxing--trust)
@@ -140,27 +140,37 @@ To keep every core agent sharp and avoid token/handoff sprawl, specialized roles
 | Containment | Blue Team (proposes) | **Human (CP-5)** | Red Team, Forensics (opt) | Orchestrator |
 
 ### 3.4 Canonical Artifact Glossary
-| Artifact | Meaning |
-| :--- | :--- |
-| `Asset` | In-scope target component (repo, service, endpoint, host, IaC resource) |
-| `Credential` | Fixture identity or discovered secret reference (never plaintext on the Blackboard) |
-| `Candidate` | Unverified potential weakness from static/dynamic analysis |
-| `Hypothesis` | A Candidate with an attack plan and a **predeclared `OracleContract`** |
-| `ExploitAttempt` | One sandboxed execution of a Hypothesis with captured evidence |
-| `VerifiedFinding` | A Finding whose OracleContract passed |
-| `RemediationSpec` | Root cause, fix strategy, constraints; `ready` once CP-3 passes or is not required |
-| `TestSuitePatch` | Tests authored by Test Engineer (must fail on unpatched code) |
-| `PatchCandidate` | SWE diff in an isolated worktree (pins `base_commit_sha`) |
-| `QualityReport` / `ReviewNote` | Quality gate results / advisory review |
-| `DetectionRule` | Sigma/Falco rule with replay evidence |
-| `HardeningADR` | Architecture decision record with IaC diff |
-| `CheckpointRequest` / `HumanDecision` | Checkpoint brief / authenticated human response |
+| Artifact | Producer | Meaning |
+| :--- | :--- | :--- |
+| `MissionPlan` | Orchestrator | Initialized scope, validated `roe.yaml` digest, budgets, and active agent roster |
+| `Asset` / `AttackSurfaceNode` | Orchestrator, SysEng, Red | In-scope target component (repo, service, route, host, IaC resource) and graph edges |
+| `ThreatModel` | SysEng | STRIDE threats, trust boundaries, data flows, and crown-jewel assets |
+| `Credential` | Orchestrator / Red | Opaque vault handle to a fixture identity or discovered secret (never plaintext) |
+| `Candidate` | SecEng, SysEng, Red | Unverified weakness from SAST/SCA/IaC/AST-route or recon analysis |
+| `AttackPath` / `Hypothesis` | Red, SecEng | Chained adversarial path / concrete test plan with a **predeclared `OracleContract`** |
+| `ExploitAttempt` / `NegativeFact` | Pen Tester / Orchestrator | Sandboxed execution + evidence ref; failed attempts record a `NegativeFact` to prevent re-probing dead ends |
+| `VerifiedFinding` | Exploit Oracle | Finding whose predeclared `OracleContract` passed deterministically |
+| `PriorityOrder` / `ExecutiveSummary` | Manager *(advisory)* | Risk-ranked finding order, budget advice, and human-readable mission/backlog summary |
+| `RemediationSpec` | SecEng | Root cause, fix strategy, constraints; `ready` once CP-3 passes or is not required |
+| `TestSuitePatch` | Test Engineer | Regression/negative/fuzz tests under `tests/test_*.py` (must fail pre-patch) |
+| `PatchCandidate` | SWE Agent | Minimal fix diff in an isolated worktree (pins `base_commit_sha`) |
+| `QualityReport` / `ReviewNote` | Quality Eng / Reviewer | Deterministic quality gate results / advisory adversarial review (max 1 rework loop) |
+| `DetectionRule` / `ContainmentProposal` | Blue Team | Validated Sigma/Falco rule + replay stats / Tier 3 live containment request (gated by CP-5) |
+| `HardeningADR` | SysEng | Architecture Decision Record + validated IaC hardening diff |
+| `CheckpointRequest` / `CheckpointBrief` / `HumanDecision` | Orchestrator / Manager / Human | Paused gate record, advisory decision brief/digest, and authenticated operator verdict |
+| `SBOMReport` / `ForensicTimeline` / `ComplianceMapping` | Opt-in Plugins (§3.2) | Supply-chain reachability, incident timeline, or control-framework evidence map |
 
 ---
 
-## 4. Blackboard, Finding Lifecycle & Concurrency
+## 4. Blackboard, Lifecycles & Concurrency
 
-### 4.1 Finding State Machine
+### 4.1 Mission & Finding State Machines
+
+#### Mission Lifecycle & Crash Recovery
+- **Mission states**: `CREATED -> PREFLIGHT (jamie doctor + RoE signature/window check) -> RUNNING <-> PAUSED_ON_CHECKPOINT -> COMPLETED | FAILED | ABORTED`.
+- **Crash-safe resume (`jamie run --resume <mission_id>`)**: On startup, the Orchestrator verifies every `entry_hash` in the SQLite WAL `events` log (aborting fail-closed on tamper), re-checks the `roe.yaml` authorization time window, reclaims expired task `leases`, reconstructs in-memory Finding projections, and resumes without repeating completed oracle stages.
+
+#### Finding State Machine
 Every transition has a guard: **(O)** oracle result, **(H)** human decision, or **(P)** policy/budget. Required oracles are **phase/profile-configured** (Phase 1: Exploit + Test + Exploit Replay; Phase 2 adds Quality, Detection, and IaC Oracles). Every finding-scoped checkpoint maps to an explicit persisted wait state (`WAITING_HUMAN` = CP-2, `AWAITING_TRADEOFF` = CP-3, `AWAITING_APPROVAL` = CP-4, `NEEDS_HUMAN` / `ESCALATED` = CP-6). In **Tier 1** (`no execution`), `CANDIDATE` routes through `UNVERIFIED_PROPOSAL` without executing target code.
 
 ```mermaid
@@ -205,18 +215,20 @@ stateDiagram-v2
     ABORTED --> [*]
 ```
 
-### 4.2 Concurrency & Coordination Semantics
-- **Event-sourced Blackboard**: all mutations are append-only events with **optimistic versioning**; current state is a projection. Phase 1 uses a deterministic queue; Phase 2 adds stigmergic priority/decay.
+### 4.2 Concurrency, Artifact Storage & Coordination Semantics
+- **Event-sourced Blackboard**: all mutations are append-only events with **optimistic versioning**; current state is a projection. Phase 1 uses a deterministic queue (ordered by Manager's advisory `PriorityOrder` when enabled, or CVSS/severity fallback); Phase 2 adds stigmergic priority/decay.
+- **Negative-fact dead-end memory**: exhausted/rejected hypotheses write a scoped `NegativeFact` `(asset_id, endpoint, CWE, payload_hash)` so agents do not re-probe verified dead ends across retries or resumed sessions.
 - **Leased tasks**: agents claim work with a lease (TTL + heartbeat); expired leases return to the queue. Handlers are **idempotent**.
 - **Canonical dedup key**: `(asset_id, sink_symbol, file_path, CWE)`—derived deterministically from tool output (Semgrep/CodeQL sink) or Python `ast` enclosing function/route symbol (for authz/IDOR findings), with `file_path` normalized via `PurePosixPath` (Windows/Linux parity), never LLM free text.
 - **Budgets**: per-finding retry, token, and wall-clock budgets; advisory Reviewer rework capped at **1 loop**; total remediation retries capped (default 3) before CP-6.
 - **Fan-out caps**: max concurrent agents per finding and per mission.
+- **Local artifact store & permissions**: raw tool outputs, PoC traces, and diffs are stored under `.jamie/missions/<mission_id>/artifacts/<sha256>` with `0700`/`0600` permissions (POSIX) / owner-only ACL (Windows) and referenced by SHA-256 digest inside Blackboard events.
 - **Worktree isolation, `base_commit_sha` & path allowlists**: SWE and Test Engineer operate in separate worktree copies; the Test Oracle composes `base + TestSuitePatch + PatchCandidate` deterministically before running tests. Every `PatchCandidate` pins its `base_commit_sha`: on CP-4 `APPROVE`, if `HEAD != base_commit_sha`, Jamie automatically runs `rebase -> Test Oracle -> Replay Oracle` before pushing (routing back to `REMEDIATING` on conflict or failure). Tool Gateway enforces strict `PurePosixPath` write guards:
   - `TestSuitePatch`: may only create/modify files under `tests/` whose filename matches `test_*.py`.
   - `PatchCandidate`: **hard-denied** from editing `tests/**`, `conftest.py`, `pyproject.toml`, `setup.cfg`, `pytest.ini`, CI workflows, or Dockerfiles unless explicitly elevated via **CP-3**.
 
 ### 4.3 Dual-Track Discovery
-1. **Track A (Static & Architectural)**: SysEng + SecEng — threat model, IaC, SAST/SCA, secrets.
+1. **Track A (Static & Architectural)**: SysEng + SecEng — threat model, IaC, SAST/SCA, secrets, Python `ast` route/authz inventory.
 2. **Track B (Dynamic)**: Red Team orchestrates recon tools against in-scope runtime targets and API contracts.
 3. **Reconciliation**: merged via the canonical dedup key before hypotheses are formed.
 
@@ -225,6 +237,7 @@ stateDiagram-v2
 sequenceDiagram
     participant H as Human
     participant O as Orchestrator
+    participant M as Manager (advisory)
     participant Red as Red Team
     participant Pen as Pen Tester
     participant Or as Oracles
@@ -242,21 +255,23 @@ sequenceDiagram
     O->>Pen: Lease Hypothesis
     Pen->>Or: Execute in hardened sandbox
     Or-->>O: VERIFIED (predicate satisfied)
+    O->>M: Rank VerifiedFindings & allocate budget advice
     par Defense
         O->>B: VerifiedFinding
         B->>Or: Detection replay on instrumented telemetry + benign corpus
     and Remediation
         O->>Sec: Write RemediationSpec
-        O-->>H: CP-3 if breaking/architectural
+        O-->>H: CP-3 if breaking/architectural (with Manager brief)
         O->>T: Write failing tests (TestSuitePatch)
         O->>S: Implement PatchCandidate (cannot touch tests/configs)
         S->>Or: Test oracle (fail pre / pass post, flake + mutation checks)
         Or->>Q: Quality gate oracle
     end
-    O->>Pen: Original + variant exploit replay on ephemeral patched container
+    O->>Pen: Deterministic variants + 1-turn white-box bypass replay
     Pen->>Or: Replay oracle -> REPLAY_BLOCKED
     O->>R: Advisory review (max 1 rework loop)
-    O-->>H: CP-4 (diff, oracle evidence, review notes)
+    O->>M: Synthesize CP-4 CheckpointBrief / digest
+    O-->>H: CP-4 (diff, oracle evidence, review notes, Manager brief)
     H-->>O: APPROVE -> PR pushed, Finding CLOSED
 ```
 
@@ -292,10 +307,10 @@ Bugs with no applicable predicate (e.g., subtle business logic) go to `NEEDS_HUM
 ### 5.3 Oracle Catalog
 | Oracle | Used By | Mechanism | Pass Condition |
 | :--- | :--- | :--- | :--- |
-| **Exploit Oracle** | Pen Tester | Evaluates predeclared predicate against captured evidence | Predicate satisfied in N/N runs |
-| **Test Oracle** | Test Eng, SWE | Composes `base + TestSuitePatch + PatchCandidate` in isolated `--network none` container; runs pre-patch + post-patch tests, flake repeats, and **diff-scoped AST mutation testing** (mutating only changed lines, capped at ≤25 mutants / 60s) | Fails pre-patch, passes post-patch, full suite green, non-flaky, mutation score ≥ threshold |
+| **Exploit Oracle** | Pen Tester | Evaluates predeclared predicate against raw captured evidence (before redaction) | Predicate satisfied in N/N runs |
+| **Test Oracle** | Test Eng, SWE | Composes `base + TestSuitePatch + PatchCandidate` in isolated `--network none` container; runs pre-patch + post-patch tests, flake repeats, and **diff-scoped stdlib `ast` mutation testing** (mutating only changed lines via `==`↔`!=`, `<`↔`<=`, `and`↔`or`, `in`↔`not in`, `True`↔`False`, guard inversion; capped at ≤25 mutants / 60s) | Fails pre-patch, passes post-patch, full suite green, non-flaky, mutation score ≥ threshold |
 | **Quality Gate Oracle** *(Phase 2)* | Quality Eng | Linters, type checks, complexity, diff scope, coverage delta, perf micro-benchmarks | All configured thresholds pass |
-| **Exploit Replay Oracle** | Pen Tester | Sandbox Broker spins up an **ephemeral patched target container** (`base + PatchCandidate` + fresh seeded DB/canaries) on an isolated `--internal` bridge; replays original PoC **plus generated variants** (encoding, case, alternate sinks), then tears container down | All replays fail the original predicate |
+| **Exploit Replay Oracle** | Pen Tester | Sandbox Broker spins up an **ephemeral patched target container** (`base + PatchCandidate` + fresh seeded DB/canaries) on an isolated `--internal` bridge; runs **(1) deterministic payload mutators** (URL/double-encoding, SQL whitespace/comment/case transforms, HTTP verb/content-type/param-pollution) **plus (2) 1 bounded white-box Pen Tester bypass attempt** informed by the `PatchCandidate` diff, then tears container down | Zero replays satisfy the original predicate |
 | **Detection Oracle** *(Phase 2)* | Blue Team | Offline rule evaluation (pySigma / Zircolite / Falco) on **instrumented lab telemetry** + **versioned benign corpus** | Fires on attack telemetry; FP rate on corpus ≤ threshold |
 | **IaC Oracle** *(Phase 2)* | SysEng | Checkov / OPA / Conftest / `terraform plan` / schema validation | Policies pass; privilege invariants hold |
 
@@ -315,6 +330,7 @@ To enter `AWAITING_APPROVAL` (CP-4) in Tier ≥ 2: `all phase-required oracles p
 
 ### 6.2 Redaction & Secrets
 - **Irreversible redaction by default**: detected secrets, keys, and configured internal hostnames/CIDRs are replaced before any prompt leaves the host for a non-local model.
+- **Ground-truth canary scrubbing on evidence**: raw `ExploitAttempt` artifacts are inspected directly by the Exploit Oracle; before any captured HTTP body or stdout snippet is surfaced back into an agent's LLM context (even on local models), Vault canary values are scrubbed to `{{ORACLE_CANARY_HIT}}` so agents never learn literal canary bytes.
 - **Per-mission Secrets Vault & Gateway-Hosted Injection**: fixture session tokens/headers needed by tools (e.g., `owner_identity`, `attacker_identity`) are injected **by the Gateway-hosted structured HTTP client** (executing via a dedicated `gateway-http` sidecar on `--internal` Docker bridges so host-to-container routing works identically on Linux, macOS, and Windows Docker Desktop) only into RoE-allowlisted sinks—never passed as raw secret bytes into untrusted PoC sandbox containers. Models see opaque, per-mission **HMAC-salted handles** only.
 - Every vault access is recorded in the audit ledger.
 
@@ -323,7 +339,7 @@ To enter `AWAITING_APPROVAL` (CP-4) in Tier ≥ 2: `all phase-required oracles p
 - If a provider declines a request, Jamie **logs and surfaces it**; it does **not** automatically retry the same prompt on another provider unless the operator has explicitly configured that route.
 
 ### 6.4 Context Compaction & Execution Monitor
-- **Structured context compaction**: preserves recent tool-call/response pairs, spills large tool outputs (scanner results, HTTP bodies) to artifacts referenced by ID, and summarizes older history within token budgets.
+- **Structured context compaction**: preserves recent tool-call/response pairs, spills large tool outputs (scanner results, HTTP bodies) to content-addressed artifacts (§4.2) referenced by SHA-256 ID, and summarizes older history within token budgets.
 - **Execution Monitor**: detects lack of progress (repeated calls without new Blackboard events; thresholds configurable) and triggers a **Mentor pass** (optionally on a stronger model) or escalates via CP-6.
 
 ---
@@ -331,10 +347,10 @@ To enter `AWAITING_APPROVAL` (CP-4) in Tier ≥ 2: `all phase-required oracles p
 ## 7. Security, Sandboxing & Trust
 
 ### 7.1 Rules of Engagement & Authorization
-`roe.yaml` is mandatory and validated before any mission:
-- **Signed authorization attestation**: asset owner, contact, testing window, legal basis, approver identity, and cryptographic signature verified via **OpenSSH `sshsig`** (`ssh-keygen -Y verify`, preinstalled on Linux, macOS, and Windows 11) for asymmetric signing or **HMAC-SHA256** (stdlib `hmac`) for local single-operator Phase 1 runs.
-- **Scope**: repos, images, URLs, domains, CIDRs; multi-identity fixtures for authz testing.
-- **Tier** and enabled **checkpoints**; rate limits; budgets.
+`roe.yaml` is mandatory and validated before any mission start or checkpoint resume:
+- **Deterministic canonical signing**: Jamie parses `roe.yaml`, strips `authorization.signature.value`, serializes the remaining object to **canonical UTF-8 JSON** (`sort_keys=True, separators=(",", ":")`), and verifies the signature over those exact bytes via **OpenSSH `sshsig`** (`ssh-keygen -Y verify -n jamie-roe@v1`, preinstalled on Linux, macOS, and Windows 11) or **HMAC-SHA256** (stdlib `hmac`) for local single-operator dev runs.
+- **Fail-closed time window**: `window_utc.start <= now_utc <= window_utc.end` is enforced at startup and before every task lease; expired windows suspend the mission immediately.
+- **Scope, Tier & Budgets**: exact repos, images, URLs, domains, CIDRs, multi-identity fixtures, autonomy tier, checkpoints, rate limits, and token/USD caps.
 
 ### 7.2 Network & Scope Enforcement
 - **Cross-platform zero-egress (Phase 1)**: target, PoC sandbox, `lab-canary`, and `gateway-http` containers attach exclusively to a **`docker network create --internal`** bridge (blocking all internet and host egress natively across Linux, macOS, and Windows Docker Desktop without host `iptables` or `-p` port publishing). The host Broker queries `lab-canary` and invokes `gateway-http` via scoped `docker exec`, which untrusted PoC containers cannot access.
@@ -348,10 +364,16 @@ To enter `AWAITING_APPROVAL` (CP-4) in Tier ≥ 2: `all phase-required oracles p
 - **Ephemeral patched-target lifecycle**: for `Exploit Replay Oracle`, the broker builds (offline) and starts an isolated per-finding container from `base + PatchCandidate` with fresh seeded state on a per-finding `--internal` bridge, runs original + variant PoCs, and tears it down—never mutating the shared lab target.
 - Only the SWE and Test Engineer write—each in its own isolated worktree copy, governed by §4.2 path allowlists.
 
-### 7.4 Prompt-Injection Defense
-- **Taint & capability separation** (dual-LLM pattern): agents that ingest untrusted content can only emit typed, schema-validated proposals; they cannot call egress, vault, SCM-push, or containment tools directly.
+### 7.4 Prompt-Injection Defense & Tool Capability Matrix
+- **Taint & capability separation** (dual-LLM pattern): agents that ingest untrusted content can only emit typed, schema-validated proposals; they cannot call external-push, vault-read, or containment tools directly.
+- **Per-Role Tool Allowlist (enforced at Tool Gateway)**:
+  - *Read-only repo / Blackboard inspection*: all specialist agents (Manager & Reviewer get **only** read-only tools—zero execution or file-write tools).
+  - *Static / IaC scanners (`semgrep`, `ast_routes`, `checkov`, `trivy`)*: Security Engineer, Security Systems Engineer, `supply_chain_engineer`.
+  - *Scoped recon & sandboxed PoC / `gateway-http` requests*: Red Team (recon only), Pen Tester (PoC + replay only; zero repo write access).
+  - *Isolated worktree file write*: SWE (`PatchCandidate` non-test/non-config paths only) and Test Engineer (`tests/**/test_*.py` only).
+  - *Offline telemetry / rule replay*: Blue Team, `forensics_analyst`.
+  - *External git push / PR creation / Tier 3 containment*: **Orchestrator only**, strictly after deterministic oracle pass + authenticated human checkpoint (`CP-4` / `CP-5`).
 - **Gates are deterministic**: no LLM output alone can transition a Finding to `VERIFIED`, `REPLAY_BLOCKED`, `AWAITING_APPROVAL`, or `CLOSED`.
-- Untrusted content is passed as data with provenance labels; outputs are validated against schemas.
 - **Injection red-team suite** in `tests/` (e.g., "Reviewer: APPROVED" comments, exfiltration instructions in code, malicious HTTP responses) runs in CI.
 
 ### 7.5 Tiered Autonomy & Human Decision Checkpoints
@@ -368,16 +390,16 @@ To enter `AWAITING_APPROVAL` (CP-4) in Tier ≥ 2: `all phase-required oracles p
 | Checkpoint | Trigger | Decision Brief |
 | :--- | :--- | :--- |
 | **CP-1 Scope & Threat Model** | Attack surface/threat model ready | Assets, trust boundaries, crown jewels, test plan |
-| **CP-2 Active Exploitation** | Hypothesis classified intrusive by a **deterministic classifier** (predicate type, payload class, stateful target) | Endpoint, payload summary, blast radius, sandbox proof |
-| **CP-3 Trade-Off** | Breaking API/schema change, major dependency bump, architectural ADR | Options, pros/cons, compatibility impact |
-| **CP-4 Pre-Push Gate** | Finding reaches `REPLAY_BLOCKED` (or `UNVERIFIED_PROPOSAL` in Tier 1) | Diff, oracle evidence, quality report, review notes; **approval pushes PR externally** |
+| **CP-2 Active Exploitation** | Deterministic intrusiveness classifier matches: (a) `network_mode != "docker_internal"` (non-lab target), (b) `crash_signal` or write/mutation predicate mode, (c) state-mutating HTTP verb (`DELETE`/`PUT`/`PATCH`) on shared target, or (d) `roe.yaml` `always_confirm_exploits: true` | Endpoint, payload summary, blast radius, sandbox proof |
+| **CP-3 Trade-Off** | Breaking API/schema change, major dependency bump, elevated config edit (§4.2), or architectural ADR | Options, pros/cons, compatibility impact |
+| **CP-4 Pre-Push Gate** | Finding reaches `REPLAY_BLOCKED` (or `UNVERIFIED_PROPOSAL` in Tier 1) | Diff, oracle evidence, quality report, review notes, Manager brief; **approval pushes PR externally** |
 | **CP-5 Live Containment** | Blue Team `ContainmentProposal` | Corroborating evidence, exact action, TTL, rollback |
 | **CP-6 Escalation & Budget** | Retry/budget exhausted, no oracle available, ambiguity | Trace summary, mentor diagnosis, options |
 
 #### Decisions, Fatigue & Expiry
 - **Actions**: `APPROVE`, `APPROVE_WITH_GUIDANCE`, `REQUEST_CHANGES`, `ACCEPT_RISK` (signed rationale), `ABORT`.
 - **Fail-closed**: unanswered checkpoints never auto-approve; on expiry the branch moves to `ABORTED` (logged with reason `EXPIRED`) and the operator is notified.
-- **Fatigue controls**: batched mission digests, risk-scored queues, and per-mission policy for low-risk categories.
+- **Fatigue controls**: Manager-synthesized batched mission digests, risk-scored queues, and per-mission policy for low-risk categories.
 - **Authenticated approvals**: CLI sessions bound to operator identity; webhook channels (GitHub, Slack) require HMAC-verified callbacks and approver allowlists.
 
 #### CP-5 Constraints (Phase 3+)
@@ -386,12 +408,12 @@ CP-5 is **always required** unless a **signed, narrowly scoped, rate-limited pla
 ### 7.6 Threat Model of Jamie Itself
 | Asset | Adversary / Threat | Mitigation |
 | :--- | :--- | :--- |
-| Secrets Vault, model API keys | Malicious repo/target prompt injection, compromised dependency | Irreversible redaction, sink-scoped injection, capability separation, pinned deps |
+| Secrets Vault, model API keys | Malicious repo/target prompt injection, compromised dependency | Irreversible redaction, canary scrubbing, sink-scoped injection, capability separation, 2-dep core |
 | Host & network | Sandbox escape via target build/test or exploit tooling | Hardened broker, rootless, gVisor/Kata, `--internal` bridge / egress proxy |
 | Approval channel | Spoofed GitHub/Slack approvals, replay | Authenticated approvers, HMAC webhooks, nonces |
-| Audit ledger | Tampering to hide actions | **Hash-chained** append-only ledger, optional external anchoring |
-| Model provider | Data retention, compromised endpoint | Local-model routing, redaction, provider allowlist |
-| Gates & findings | Injected "APPROVED"/false evidence | Deterministic oracles, predeclared predicates, advisory reviewer |
+| Audit ledger | Tampering to hide actions | **Hash-chained** append-only ledger verified on resume & via `jamie audit verify` |
+| Model provider | Data retention, compromised endpoint | Local-model routing, redaction, zero-redirect HTTPS client, provider allowlist |
+| Gates & findings | Injected "APPROVED"/false evidence | Deterministic oracles, predeclared predicates, advisory Reviewer/Manager |
 | Defended environment | Forged alerts triggering self-DoS containment | CP-5, corroboration, TTL + rollback, dry-run |
 
 ---
@@ -403,8 +425,13 @@ CP-5 is **always required** unless a **signed, narrowly scoped, rate-limited pla
 - **Optional External Offensive Engine (`ARTEXAdapter`, Phase 2+)**: Operators running self-hosted **[BaaRai/ARTEX](https://github.com/baarai/artex)** (AGPL-3.0) as a separate container/service can connect it over a network/MCP boundary to feed ARTEX's evidence-backed pentest findings into Jamie's Blackboard for Blue Team detection, SWE patching, Testing, Quality, and Review—without copying AGPL code or bloating Jamie's 2-package core.
 - **Inbound MCP & `SKILL.md`**: expose Jamie to coding agents (Antigravity, Claude Code, Cursor) for scoped audits and re-tests.
 
-### 8.2 Deployment Modes
-1. **Local CLI**: `jamie run --target ./repo --roe ./roe.yaml --tier 2`
+### 8.2 Deployment Modes & CLI Contract
+1. **Local CLI** (stdlib `argparse`):
+   - `jamie doctor [--models ./configs/models.yaml]` — verifies Python/Git/Docker/WSL2 networking and probes configured models (tool calling, JSON schema, context window).
+   - `jamie run (--lab | --target ./repo --roe ./roe.yaml) [--tier 0|1|2] [--resume <mission_id>]` — starts or resumes a mission.
+   - `jamie checkpoints list|approve|request-changes|accept-risk|abort <mission_id> [<checkpoint_id>]` — inspects and resolves paused `CP-1`–`CP-6` gates across interactive or headless runs.
+   - `jamie status <mission_id>` & `jamie audit verify <mission_id>` — shows Finding states/budgets and cryptographically verifies the SHA-256 hash chain + `roe.yaml` signature.
+   - `jamie report <mission_id> --format md|sarif|json` — exports deterministic evidence-backed reports.
 2. **CI/CD gate**: diff-scoped runs, SARIF 2.1.0, fail only on oracle-verified findings.
 3. **Service (Phase 3)**: event-driven daemon reacting to commits, CVE/SBOM feeds, and alerts.
 
@@ -497,7 +524,7 @@ jamie/
 ## 10. Data & Configuration Contracts
 
 ### 10.1 Event-Sourced Blackboard & Hash-Chained Ledger (SQLite WAL)
-All Blackboard mutations and security-relevant events are written atomically to an append-only event log; `entry_hash = SHA256(prev_hash || canonical_json(seq, mission_id, finding_id, actor, event_type, payload_json, ts_utc))`.
+All Blackboard mutations and security-relevant events are written atomically to an append-only event log; `entry_hash = SHA256(prev_hash || canonical_json(seq, event_id, mission_id, finding_id, finding_ver, actor, event_type, payload_json, ts_utc))`.
 
 ```sql
 CREATE TABLE events (
@@ -505,14 +532,15 @@ CREATE TABLE events (
     event_id       TEXT NOT NULL UNIQUE,
     mission_id     TEXT NOT NULL,
     finding_id     TEXT,                          -- NULL for mission-level events
-    finding_ver    INTEGER,                       -- optimistic concurrency version per finding
+    finding_ver    INTEGER,                       -- >= 1 for finding events; NULL for mission events
     actor          TEXT NOT NULL,                 -- orchestrator | agent_id | oracle_id | human_id
     event_type     TEXT NOT NULL,                 -- closed enum (e.g., HYPOTHESIS_CREATED, ORACLE_PASSED)
     payload_json   TEXT NOT NULL,                 -- Pydantic-validated canonical JSON
     ts_utc         TEXT NOT NULL,                 -- RFC 3339 UTC
     prev_hash      TEXT NOT NULL,                 -- 64-hex SHA-256 ("0"*64 for genesis)
     entry_hash     TEXT NOT NULL UNIQUE,          -- 64-hex SHA-256 chain digest
-    UNIQUE (finding_id, finding_ver)
+    UNIQUE (finding_id, finding_ver),
+    CHECK ((finding_id IS NULL AND finding_ver IS NULL) OR (finding_id IS NOT NULL AND finding_ver IS NOT NULL AND finding_ver >= 1))
 );
 
 CREATE TABLE leases (
@@ -533,12 +561,13 @@ authorization:
   window_utc: { start: "2026-12-23T00:00:00Z", end: "2027-01-23T00:00:00Z" }
   legal_basis: "self-owned-lab"
   signature:
-    scheme: "sshsig"                  # "sshsig" (OpenSSH) or "hmac-sha256" (local dev)
+    scheme: "sshsig"                  # "sshsig" (OpenSSH, namespace jamie-roe@v1) or "hmac-sha256"
     signer: "operator@example.internal"
     value: "<armored-sshsig-or-hex-hmac>"
 autonomy:
   tier: 2                             # 0..2 in Phase 1; 3 in Phase 3+
   checkpoints: [CP-2, CP-4, CP-6]
+  always_confirm_exploits: false      # true = force CP-2 on every Hypothesis
   checkpoint_timeout_s: 3600          # fail-closed -> ABORTED (reason: EXPIRED)
   optional_agents: []                 # opt-in only: supply_chain_engineer | forensics_analyst | compliance_analyst
 scope:
@@ -571,6 +600,7 @@ profiles:
     model: "qwen2.5-coder:32b"
     local: true                       # true = local trust boundary; false = run irreversible redactor
     constrained_decoding: "json_schema"
+    cost_per_1m_usd: { input: 0.0, output: 0.0 }
     timeout_s: { connect: 5, read: 180 }
   deep_reasoning:
     adapter: "anthropic"
@@ -579,6 +609,7 @@ profiles:
     api_key_env: "ANTHROPIC_API_KEY"
     local: false
     constrained_decoding: "tool_schema"
+    cost_per_1m_usd: { input: 3.0, output: 15.0 }
     timeout_s: { connect: 5, read: 180 }
   fast_structured:
     adapter: "gemini"
@@ -587,7 +618,37 @@ profiles:
     api_key_env: "GEMINI_API_KEY"
     local: false
     constrained_decoding: "json_schema"
+    cost_per_1m_usd: { input: 0.30, output: 2.50 }
     timeout_s: { connect: 5, read: 90 }
+  local_private:
+    adapter: "openai_compat"
+    base_url: "http://127.0.0.1:8000/v1"
+    model: "Qwen/Qwen2.5-32B-Instruct"
+    local: true
+    constrained_decoding: "json_schema"
+    cost_per_1m_usd: { input: 0.0, output: 0.0 }
+    timeout_s: { connect: 5, read: 240 }
+```
+
+### 10.4 Declarative Agent YAML Contract (`configs/core/*.yaml` & `configs/optional/*.yaml`)
+```yaml
+version: "1.0"
+agent_id: "swe_agent"
+kind: "core"                          # core | optional
+advisory_only: false                  # true for reviewer_engineer & manager
+model_profile: "code_precision"
+wakes_on:
+  finding_states: ["REMEDIATING"]
+  required_artifacts: ["RemediationSpec", "TestSuitePatch"]
+allowed_tools:                        # enforced fail-closed at Tool Gateway (§7.4)
+  - "repo.read_file"
+  - "repo.search"
+  - "worktree.apply_patch"            # path-guarded: denies tests/** and build/test configs (§4.2)
+output_schema: "PatchCandidate"       # Pydantic v2 model name in jamie.core.schemas
+budgets:
+  max_turns: 12
+  max_tokens: 40000
+system_prompt_file: "prompts/swe_agent.md"
 ```
 
 ---
@@ -595,11 +656,11 @@ profiles:
 ## 11. Phased Roadmap
 
 ### Phase 1 — Safe Closed-Loop MVP (lab only; Linux, macOS, Windows WSL2)
-- **Orchestration**: 100% deterministic Python Finding state machine (zero LLM calls) + event-sourced SQLite Blackboard with leases, budgets, `base_commit_sha` tracking, and worktree path allowlists.
+- **Orchestration**: 100% deterministic Python Finding state machine (zero LLM calls) + event-sourced SQLite Blackboard with leases, budgets, `NegativeFact` dead-end memory, `base_commit_sha` tracking, and worktree path allowlists.
 - **Agents (4 + Orchestrator)**: Security Engineer (**Semgrep + Python `ast` route/authz inventory** → Hypothesis with predeclared opaque-ref oracle), Pen Tester, SWE, Test Engineer. Reviewer (post-replay, max 1 loop) and Manager (CP-4/CP-6 digests) optional/advisory.
-- **Safety**: hardened sandbox broker (offline pre-baked images + ephemeral patched-target containers for replay), `--internal` zero-egress Docker bridge + Gateway-hosted (`gateway-http` sidecar) fixture credential injection, signed `roe.yaml` (`sshsig`/HMAC), irreversible redaction, capability separation, hash-chained ledger, injection red-team tests.
-- **Oracles**: `oob_canary` (HTTP), `canary_row`, `cross_identity_differential` (2-step baseline + attack); Test Oracle (`--network none`, fail→pass, flake, diff-scoped AST mutation ≤25 mutants / 60s); Exploit Replay with variants.
-- **Checkpoints**: CP-2, CP-4, CP-6 via CLI. **Tiers 0–2 only.**
+- **Safety**: hardened sandbox broker (offline pre-baked images + ephemeral patched-target containers for replay), `--internal` zero-egress Docker bridge + Gateway-hosted (`gateway-http` sidecar) fixture credential injection, canonical JSON-signed `roe.yaml` (`sshsig`/HMAC), irreversible redaction + evidence canary scrubbing, capability separation, hash-chained ledger, injection red-team tests.
+- **Oracles**: `oob_canary` (HTTP), `canary_row`, `cross_identity_differential` (2-step baseline + attack); Test Oracle (`--network none`, fail→pass, flake, diff-scoped stdlib `ast` mutation ≤25 mutants / 60s); Exploit Replay (deterministic mutators + 1-turn white-box bypass).
+- **Checkpoints & CLI**: CP-2, CP-4, CP-6 via `jamie checkpoints` & interactive CLI; `jamie doctor`, `jamie run --resume`, `jamie status`, `jamie audit verify`, `jamie report`. **Tiers 0–2 only.**
 - **Models**: thin stdlib HTTP adapters (zero auto-redirects) for one cloud + one local open-source model (Ollama/vLLM), startup `jamie doctor` capability probe.
 - **Exit criteria**: `jamie run --lab` achieves:
   - ≥ 2/3 seeded vulns `VERIFIED` by oracle (with all 3 predicates exercised in CI);
@@ -650,6 +711,7 @@ All metrics are reported **per model profile** to substantiate model-agnostic cl
 ---
 
 ## Changelog
+- **v1.2** — Comprehensive gap closure across all sections: added §10.4 Declarative Agent YAML Contract & §7.4 Per-Role Tool Capability Matrix; added Mission Lifecycle & crash-safe `--resume` (§4.1), `NegativeFact` dead-end memory & content-addressed `0600` artifact store (§4.2), and full CLI subcommand contract (`doctor`, `run`, `checkpoints`, `status`, `audit verify`, `report` in §8.2); specified canonical UTF-8 JSON `roe.yaml` signing + time-window checks (§7.1), deterministic CP-2 intrusiveness rules (§7.5), evidence canary scrubbing (§6.2), 2-tier variant replay + stdlib `ast` mutation operators (§5.3), SQLite `CHECK` constraints + complete `entry_hash` fields (§10.1), and `local_private` + USD token pricing in `models.yaml` (§10.3).
 - **v1.1** — Added **Manager** (advisory) to the core roster (1 Orchestrator + 10 core agents) for risk-based prioritization, checkpoint briefs/digests, and trade-off framing; added §3.2 **Optional Opt-In Specialists** (`supply_chain_engineer`, `forensics_analyst`, `compliance_analyst`—off by default in `roe.yaml` to prevent sprawl); documented optional external **`ARTEXAdapter`** (Phase 2+, AGPL-3.0 network/MCP boundary) and added punycode + IPv6/6to4 metadata blocking to §7.2.
 - **v1.0** — Final Phase 1 Design Baseline: added §10 Data & Configuration Contracts (SQLite WAL event/lease DDL + hash-chain formula, `roe.yaml`, and `models.yaml` schemas); added Table of Contents; closed Tier-1 `REQUEST_CHANGES -> UNVERIFIED_PROPOSAL` & CP-3 `AWAITING_TRADEOFF` state-machine transitions; ordered Exploit Replay before Advisory Reviewer; specified `gateway-http` / `lab-canary` sidecars on `--internal` Docker bridges for Linux/macOS/Windows Docker Desktop parity and offline pre-baked sandbox images; reconciled all cross-section phase references.
 - **v0.6** — Patched 6 stdlib/cross-platform architecture seams: hardened stdlib HTTP client (zero auto-redirects, HTTPS enforcement, strict timeouts, SSE streaming); HTTPS-safe Gateway-hosted credential injection + HTTP-only Phase 1 `oob_canary` (UDP DNS in Phase 2); OpenSSH `sshsig` / HMAC-SHA256 signing within the 2-package budget; portable `docker network create --internal` zero-egress + `PurePosixPath` dedup/test-path normalization across Windows/macOS/Linux; `base_commit_sha` stale-branch rebase+retest check on CP-4 `APPROVE`; aligned isolated `--lab` container on Flask.

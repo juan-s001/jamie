@@ -43,28 +43,32 @@ Agents—especially smaller or local open-weight models—get stuck repeating fa
 Security tools (nmap, Semgrep, HTTP dumps, build logs) produce massive outputs that blow up context windows.
 - Implement structured **tool-call-preserving compaction** (keeping recent tool-call/response pairs intact while summarizing older sections and truncating oversized raw tool outputs to disk artifacts referenced by path/ID).
 
-### 6. Hardened Sandbox Control Plane (from *RedAmon*, *Shannon*, *AI Purple Team Lab*)
-- **No raw `docker.sock` for agents**: Route container spawns through a **filtering Docker Broker** that only permits pinned, allowlisted tool images with strict CPU/RAM/network-egress caps.
-- **Read-only repo mount + writable overlay**: Prevent offensive/analysis agents from corrupting the user's working tree; only the SWE agent writes to an isolated git worktree/branch.
-- **Privilege Separation**: Separate auth tokens/permissions between Offensive, Defensive, and Infrastructure control planes.
+### 6. Hardened Sandbox Control Plane (from *RedAmon*, *Shannon*, *ARTEX*, *AI Purple Team Lab*)
+- **No raw `docker.sock` for agents**: Route container spawns through a **filtering Docker Broker** that only permits pinned, pre-baked tool images with strict CPU/RAM/network-egress caps.
+- **Read-only repo mount + path-guarded worktrees**: Offensive/analysis/advisory agents see the repo read-only; only the **SWE Agent** (application code, hard-denied from test/build configs) and **Test Engineer** (`tests/**/test_*.py` only) write in separate isolated git worktrees.
+- **Privilege & Egress Separation**: Separate auth tokens across Offensive, Defensive, and Infrastructure planes, plus punycode domain normalization and IPv6/6to4 cloud metadata egress blocking.
 
 ### 7. Bidirectional MCP + `SKILL.md` Interoperability (from *RedAmon*, *Strix*, *SamiGPT*)
-- **Outbound MCP**: Consume external scanners, SIEMs, GitHub, and cloud tools through MCP servers.
+- **Outbound MCP / External Adapters**: Consume external scanners, SIEMs, GitHub, and optional external offensive engines (like self-hosted **ARTEX** over a process/network boundary) without copying AGPL/GPL code.
 - **Inbound MCP / Skills**: Expose the swarm itself as an MCP server (and/or CLI + SARIF 2.1.0 output) so developers can trigger it from CI/CD, Claude Code, Cursor, or Antigravity.
 
 ### 8. Model Safeguards & Data Sovereignty (from *CAI* & *Shannon*)
 - **Empirical reality**: Several frontier cloud LLM providers actively block or interrupt offensive security workloads unless verified, and operators risk leaking sensitive internal hostnames/secrets to third-party APIs.
-- **Design implication**: First-class **local/self-hosted model support** (Ollama / vLLM / OpenAI-compatible) and **secret redaction/scrubbing** at the Model Router boundary are not nice-to-haves—they are essential.
+- **Design implication**: First-class **local/self-hosted model support** (Ollama / vLLM / OpenAI-compatible) and **irreversible secret + oracle-canary redaction** at the Model Router boundary are essential.
 
 ### 9. Bundled Safe Benchmark Targets (from *Pentest-Swarm-AI* & *AI Purple Team Lab*)
-Ship a built-in `--lab` mode (e.g., an isolated vulnerable app + IaC repo + local log/SIEM sink) so anyone can test, demo, and benchmark the entire Red -> Pen Test -> Blue -> SWE loop safely out of the box.
+Ship a built-in `--lab` mode (an isolated vulnerable app + OOB canary listener + credential-injecting sidecar on a zero-egress `--internal` Docker bridge) so anyone can test, demo, and benchmark the entire closed loop safely out of the box.
+
+### 10. Negative-Fact Memory & Multi-Identity Replay (from *ARTEX*)
+- Record exhausted hypotheses as scoped **Negative Facts** on the Blackboard so agents never burn tokens re-probing verified dead ends across retries or resumed runs.
+- Prove broken-authorization / IDOR bugs deterministically using **2-step multi-identity baseline + differential replay** rather than LLM guesswork.
 
 ---
 
-## 3. The Strategic Gap Our Swarm Can Own
+## 3. The Strategic Gap Jamie Owns
 
 Across the entire ecosystem, there is a clear split:
-- **Offensive swarms** (*Strix, Shannon, PentAGI, Pentest-Swarm-AI, RedAmon*) excel at finding and proving bugs, with some adding code patches—but they ignore **architecture/IaC hardening** and **Blue Team detection/active defense**.
+- **Offensive swarms** (*Strix, Shannon, ARTEX, PentAGI, Pentest-Swarm-AI, RedAmon*) excel at finding and proving bugs, with some adding code patches—but they ignore **architecture/IaC hardening**, **independent Test/Quality/Reviewer assurance**, and **Blue Team detection/active defense**.
 - **Defensive/SOC agents** (*SamiGPT, AI Purple Team Lab*) excel at alert triage and detection rules—but they don't touch **source code, threat models, or SWE remediation**.
 
-By unifying **Security Systems Engineering + Red/Pen Test + Blue Team + Security Engineer/SWE** on a single **stigmergic blackboard with non-LLM verification oracles**, our swarm fills the exact missing category: a **model-agnostic, closed-loop Active Defense & Hardening Swarm** that proves vulnerabilities, patches the root cause, hardens the architecture, *and* verifies detection coverage in one continuous cycle.
+By unifying **Orchestrator + Manager + Security Systems Engineering + Red/Pen Test + Blue Team + Security Engineer/SWE + Test/Quality/Reviewer Engineers** on an **event-sourced blackboard with predeclared non-LLM verification oracles and fail-closed Human Decision Checkpoints (`CP-1`–`CP-6`)**, **Jamie** fills the missing category: a **Python 3.12+ stdlib-first, model-agnostic, closed-loop Active Defense & Hardening Swarm**.
