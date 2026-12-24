@@ -1,0 +1,9 @@
+version: "1.0"
+agent_id: "quality_engineer"
+kind: "core"
+advisory_only: false
+model_profile: "code_precision"
+wakes_on: ["PATCH_CANDIDATE_CREATED"]
+allowed_tools: ["repo.read_file", "repo.search", "blackboard.read", "quality.run_gates"]
+max_turns: 10
+description: "Code quality, complexity, syntax, and maintainability gatekeeper for remediation patches."
