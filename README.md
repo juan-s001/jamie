@@ -5,25 +5,17 @@
 [![Core Deps: 2](https://img.shields.io/badge/core_deps-2_(pydantic%20%2B%20PyYAML)-2ea44f.svg)](pyproject.toml)
 [![CI](https://github.com/juan-s001/jamie/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 
-**Jamie** is a runnable, AI model-agnostic, closed-loop **Active Defense & Hardening Swarm** for software, system architectures, infrastructure-as-code, and runtime detection/response.
+Jamie is a model-agnostic security agent swarm built in Python. It brings together offensive verification, defensive detection, code remediation, and test/quality checks in one closed loop, with humans kept in charge of high-impact decisions.
 
-## Overview
+## Why Jamie?
 
-Instead of splitting offensive testing, defensive operations, and software quality into separate tools, Jamie coordinates **1 deterministic Orchestrator + 10 core specialist agents** (11 total) on a SHA-256 hash-chained event-sourced blackboard with deterministic non-LLM verification oracles and fail-closed **Human Decision Checkpoints** (`CP-1`–`CP-6`):
+Most security tooling is fragmented: one tool scans code, another tests endpoints, a third writes alerts, and engineers are left stitching the pieces together by hand. On the flip side, giving an LLM free rein over a repo or network is a bad idea.
 
-- **Orchestrator** — Pure deterministic Finding/Mission state machine, task leases, budgets, canonical deduplication, crash-safe resume, and Human Decision Checkpoints.
-- **Manager** *(advisory)* — Risk-based prioritization, checkpoint decision briefs, and executive status summaries.
-- **Security Systems Engineer** — STRIDE threat modeling, Architecture Decision Records (ADRs), IaC policy checks, and `CP-1`/`CP-3` checkpoints.
-- **Red Team** — Attack-Surface Graph construction, stigmergic priority/decay scheduling, campaign planning, and dual-track reconciliation.
-- **Pen Tester** — Policy-enforced oracle verification and deterministic replay checks.
-- **Blue Team** — Detection-as-Code verification against versioned benign + alert telemetry corpora, plus stdlib UDP DNS canary support.
-- **Security Engineer** — Python `ast` route/authz inventory, static triage, and remediation specs.
-- **SWE Agent** — Scoped patch implementation in isolated git worktrees (hard-denied from editing tests or build/test configs).
-- **Test Engineer** — Security regression tests and diff-scoped Python `ast` mutation testing.
-- **Quality Engineer** — Deterministic AST syntax, cyclomatic complexity, and bare-except quality gates.
-- **Reviewer Engineer** *(advisory)* — Independent read-only review emitting `ReviewNote` events without state-transition authority.
-
-*Optional opt-in YAML specialists (off by default to prevent sprawl)*: `supply_chain_engineer`, `forensics_analyst`, and `compliance_analyst`.
+Jamie takes a middle path:
+- **Deterministic control plane**: An LLM never decides state transitions, budgets, or whether a finding is "verified." A plain Python state machine and non-LLM oracles handle that.
+- **Small dependency footprint**: Python 3.12+ standard library first, with only two runtime dependencies (`pydantic` and `PyYAML`).
+- **Model-agnostic**: Works with local models (Ollama, vLLM) or hosted APIs (OpenAI-compatible, Anthropic, Gemini), with automatic secret redaction before anything leaves your machine.
+- **Human checkpoints (`CP-1`–`CP-6`)**: Risky or irreversible steps pause for explicit human approval and fail closed if nobody responds.
 
 ## Architecture
 
@@ -100,31 +92,48 @@ flowchart TB
     class Oracles,Sandbox,Router,Active exec
 ```
 
-## Key Guarantees
+## Agents
 
-- **No Oracle Proof, No Verified Finding** — Predeclared non-LLM verification predicates (`oob_canary`, `canary_row`, `cross_identity_differential`), diff-scoped stdlib `ast` mutation checks, IaC/Detection/Quality oracles, and deterministic variant replay.
-- **Python 3.12+ Stdlib-First (2 Core Packages)** — Strictly `pydantic` and `PyYAML` in runtime dependencies; stdlib HTTP model routing (cloud + local Ollama/vLLM with zero auto-redirects), SQLite WAL + PEP 249 PostgreSQL event-sourcing, and SHA-256 hash-chained audit ledger.
-- **Untrusted Data Never Holds Privilege** — Hardened Docker sandbox broker (`--internal` zero-egress bridges, `--cap-drop ALL`, `--read-only`, non-root, optional `runsc`/`kata-runtime`), resolved-IP/punycode/6to4 egress guard, irreversible secret + canary redaction, per-role tool allowlists, advisory-only Reviewer/Manager, and fail-closed Human Decision Checkpoints (`CP-1`–`CP-6`).
-- **Tier 3 Active Defense Guardrails** — Requires ≥2 independent telemetry corroboration sources, HMAC-signed playbooks, dry-run simulation, mandatory `CP-5` approval (with multi-channel HMAC verification + nonce replay protection), and TTL auto-rollback.
-- **Cross-Platform** — Linux, macOS, and Windows 10/11 (WSL2 + Docker Desktop).
+Jamie runs **1 deterministic orchestrator** plus **10 core specialist agents**, all communicating through a SHA-256 hash-chained blackboard:
 
-## Quickstart
+- **Orchestrator**: Drives the mission and finding state machines, deduplicates findings, enforces budgets, and handles crash recovery.
+- **Security Engineer**: Scans Python routes/authz via `ast`, triages static findings, and writes remediation specs.
+- **Security Systems Engineer**: Builds STRIDE threat models, drafts ADRs, checks IaC (Dockerfiles, Kubernetes, Terraform), and raises `CP-1`/`CP-3` checkpoints for architectural tradeoffs.
+- **Red Team**: Maps the attack surface into a graph, prioritizes targets with stigmergic scoring/decay, and reconciles static vs. dynamic leads.
+- **Pen Tester**: Verifies candidate findings through deterministic oracles and replays probes against patches.
+- **Blue Team**: Writes and validates detection rules against benign + alert telemetry corpora, with a stdlib UDP DNS canary listener.
+- **SWE Agent**: Implements scoped fixes inside isolated git worktrees (blocked from touching tests or build configs).
+- **Test Engineer**: Writes regression tests and runs diff-scoped Python `ast` mutation testing to make sure tests actually catch regressions.
+- **Quality Engineer**: Runs deterministic AST checks for syntax, cyclomatic complexity, and bare `except` blocks.
+- **Reviewer Engineer** *(advisory only)*: Reviews diffs for edge cases and scope drift without permission to change state or merge code.
+- **Manager** *(advisory only)*: Summarizes mission state and prepares checkpoint briefs for humans.
 
-Requires **Python 3.12+** (and Docker for isolated container sandboxes).
+Three additional specialists are included as **opt-in YAML configs** (off by default to keep runs focused): `supply_chain_engineer`, `forensics_analyst`, and `compliance_analyst`.
+
+## Safety & Guardrails
+
+- **Proof before claims**: A finding only moves to `VERIFIED` when a non-LLM oracle (`canary_row`, `oob_canary`, `cross_identity_differential`, IaC, Detection, or Quality) confirms it.
+- **Locked-down execution**: Containers run with `--network none` or `--internal` zero-egress bridges, `--cap-drop ALL`, `--read-only`, non-root users, and optional `runsc` (gVisor) or `kata-runtime`.
+- **Tamper-evident audit log**: Every event on the SQLite WAL (or PostgreSQL) blackboard is SHA-256 hash-chained and verifiable with `jamie audit verify`.
+- **Tier 3 Active Defense**: Containment playbooks require at least two independent telemetry signals, HMAC signatures, a dry-run check, explicit human `CP-5` approval (with nonce replay protection), and automatic TTL rollback.
+
+## Getting Started
+
+You'll need **Python 3.12+** (works on Linux, macOS, and Windows via WSL2). Docker is optional for unit tests and required for container sandboxes.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 
-# Verify environment & models configuration
+# Check your local environment and model config
 jamie doctor --models ./configs/models.example.yaml
 
-# Run full test suite
+# Run the test suite
 pytest -v
 ```
 
-## CLI Usage
+## CLI Commands
 
 ```bash
 jamie doctor [--models ./configs/models.example.yaml]
@@ -136,12 +145,12 @@ jamie audit verify --db ./jamie.db
 jamie report --db ./jamie.db --mission jamie-local-lab --format markdown|json|sarif [--output report.sarif]
 ```
 
-## Documentation
+## Docs
 
-- [**Architecture & Design Document (v1.2)**](docs/DESIGN.md) — Complete system design, contracts, state machines, threat model, checkpoints, and phased roadmap.
-- [**Ecosystem Analysis**](docs/ECOSYSTEM_ANALYSIS.md) — Architectural review of open-source security AI agent repositories and the design patterns adopted into Jamie.
-- [**Security Policy**](SECURITY.md) — Authorized-use requirements and private vulnerability reporting.
+- [Architecture & Design Document (v1.2)](docs/DESIGN.md)
+- [Ecosystem Analysis](docs/ECOSYSTEM_ANALYSIS.md)
+- [Security Policy](SECURITY.md)
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE).
+[Apache License 2.0](LICENSE)
