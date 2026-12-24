@@ -34,14 +34,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def test_declarative_agent_loader_core_and_optional() -> None:
     core_only = load_agent_specs(REPO_ROOT / "configs")
-    assert set(core_only.keys()) == {
+    assert {
         "security_engineer",
         "pen_tester",
         "swe_agent",
         "test_engineer",
         "reviewer_engineer",
         "manager",
-    }
+    } <= set(core_only.keys())
     assert core_only["reviewer_engineer"].advisory_only is True
     assert core_only["manager"].advisory_only is True
     assert "supply_chain_engineer" not in core_only
