@@ -1,4 +1,4 @@
-"""Tier 3 Active Defense controller: >=2 corroboration, signed playbooks, CP-5 gate, dry-run, TTL auto-rollback."""
+"""Tier 3 Active Defense controller: >=2 corroboration, signed playbooks, CP-5 binding, persistent TTL rollback."""
 
 from __future__ import annotations
 
@@ -8,9 +8,13 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
+from pydantic import Field
+
 from jamie.checkpoints.manager import CheckpointManager, CheckpointRecord
 from jamie.core.blackboard import Blackboard, canonical_json
 from jamie.core.schemas import CheckpointAction, CheckpointId, EventType, StrictModel
+
+MAX_PLAYBOOK_TTL_S = 86400  # 24 hours maximum containment TTL
 
 
 class ActiveDefenseError(PermissionError):
@@ -24,18 +28,20 @@ class TelemetrySignal(StrictModel):
 
 
 class SignedPlaybook(StrictModel):
-    playbook_id: str
-    action: str  # e.g. block_ip | revoke_token | isolate_pod
-    target: str
-    ttl_s: int = 900
-    rollback_action: str
-    signer: str
+    playbook_id: str = Field(min_length=1, max_length=128)
+    action: str = Field(min_length=1, max_length=128)  # e.g. block_ip | revoke_token | isolate_pod
+    target: str = Field(min_length=1, max_length=256)
+    ttl_s: int = Field(default=900, ge=30, le=MAX_PLAYBOOK_TTL_S)
+    rollback_action: str = Field(min_length=1, max_length=128)
+    signer: str = Field(min_length=1, max_length=128)
     signature_hex: str = ""
 
 
 class ActiveDefenseExecution(StrictModel):
     execution_id: str
     playbook_id: str
+    playbook_sha256: str
+    cp5_checkpoint_id: str | None = None
     dry_run: bool
     status: str  # DRY_RUN | ACTIVE | ROLLED_BACK
     applied_at_utc: str
@@ -47,6 +53,11 @@ def _playbook_signing_bytes(playbook: SignedPlaybook) -> bytes:
     data = playbook.model_dump(mode="json")
     data.pop("signature_hex", None)
     return canonical_json(data).encode("utf-8")
+
+
+def playbook_sha256(playbook: SignedPlaybook) -> str:
+    """Compute canonical SHA-256 digest binding CP-5 approval to exact playbook contents."""
+    return hashlib.sha256(_playbook_signing_bytes(playbook)).hexdigest()
 
 
 def sign_playbook(playbook: SignedPlaybook, secret_key: str) -> SignedPlaybook:
@@ -63,7 +74,7 @@ def verify_playbook(playbook: SignedPlaybook, secret_key: str) -> None:
 
 
 class ActiveDefenseController:
-    """Enforces Tier 3 guardrails: >=2 independent signals, signed playbooks, CP-5, dry-run, and TTL rollback."""
+    """Enforces Tier 3 guardrails with Blackboard-persisted CP-5 consumption and TTL rollback state."""
 
     def __init__(
         self,
@@ -79,11 +90,30 @@ class ActiveDefenseController:
         self._bb = blackboard
         self._cp = checkpoint_manager
         self._secret = playbook_secret
-        self._executions: dict[str, ActiveDefenseExecution] = {}
 
     def _require_tier3(self) -> None:
         if self._tier < 3:
             raise ActiveDefenseError(f"Active Defense requires autonomy tier 3 (current tier={self._tier})")
+
+    def _load_executions_from_blackboard(self) -> dict[str, ActiveDefenseExecution]:
+        """Reconstruct active/rolled-back containments from Blackboard so state survives restarts."""
+        execs: dict[str, ActiveDefenseExecution] = {}
+        for ev in self._bb.list_events(mission_id=self._mission_id):
+            if ev.event_type == EventType.ACTIVE_DEFENSE_APPLIED:
+                data = {k: v for k, v in ev.payload.items() if k != "kind"}
+                rec = ActiveDefenseExecution.model_validate(data)
+                execs[rec.execution_id] = rec
+            elif ev.event_type == EventType.ACTIVE_DEFENSE_ROLLED_BACK:
+                data = {k: v for k, v in ev.payload.items() if k != "kind"}
+                rec = ActiveDefenseExecution.model_validate(data)
+                execs[rec.execution_id] = rec
+        return execs
+
+    def _is_cp5_consumed(self, cp5_checkpoint_id: str) -> bool:
+        for rec in self._load_executions_from_blackboard().values():
+            if rec.cp5_checkpoint_id == cp5_checkpoint_id:
+                return True
+        return False
 
     def verify_corroboration(self, signals: list[TelemetrySignal], *, min_sources: int = 2) -> None:
         distinct_sources = {s.source_id for s in signals if s.source_id}
@@ -108,6 +138,7 @@ class ActiveDefenseController:
         return ActiveDefenseExecution(
             execution_id=f"dry-{uuid.uuid4().hex[:8]}",
             playbook_id=playbook.playbook_id,
+            playbook_sha256=playbook_sha256(playbook),
             dry_run=True,
             status="DRY_RUN",
             applied_at_utc=now.isoformat().replace("+00:00", "Z"),
@@ -124,11 +155,19 @@ class ActiveDefenseController:
         self._require_tier3()
         verify_playbook(playbook, self._secret)
         self.verify_corroboration(signals)
+        digest = playbook_sha256(playbook)
         return self._cp.raise_checkpoint(
             checkpoint_type=CheckpointId.CP_5,
-            summary=f"Approve Tier 3 playbook {playbook.playbook_id}: {playbook.action} on {playbook.target} (TTL {playbook.ttl_s}s)",
+            summary=(
+                f"Approve Tier 3 playbook {playbook.playbook_id}: "
+                f"{playbook.action} on {playbook.target} (TTL {playbook.ttl_s}s, sha256={digest[:12]})"
+            ),
             finding_id=finding_id,
             actor="active_defense",
+            metadata={
+                "playbook_id": playbook.playbook_id,
+                "playbook_sha256": digest,
+            },
         )
 
     def execute(
@@ -148,18 +187,30 @@ class ActiveDefenseController:
         if cp.checkpoint_type != CheckpointId.CP_5 or cp.status != "RESOLVED" or cp.action != CheckpointAction.APPROVE:
             raise ActiveDefenseError(f"CP-5 checkpoint {cp5_checkpoint_id!r} is not APPROVED")
 
+        digest = playbook_sha256(playbook)
+        if cp.metadata.get("playbook_sha256") != digest or cp.metadata.get("playbook_id") != playbook.playbook_id:
+            raise ActiveDefenseError(
+                f"CP-5 checkpoint {cp5_checkpoint_id!r} is bound to playbook "
+                f"{cp.metadata.get('playbook_id')!r} ({cp.metadata.get('playbook_sha256')}), "
+                f"not {playbook.playbook_id!r} ({digest})"
+            )
+
+        if self._is_cp5_consumed(cp5_checkpoint_id):
+            raise ActiveDefenseError(f"CP-5 checkpoint {cp5_checkpoint_id!r} has already been consumed")
+
         apply_fn(playbook)
         now = now_utc or datetime.now(UTC)
         exp = now + timedelta(seconds=playbook.ttl_s)
         exec_rec = ActiveDefenseExecution(
             execution_id=f"act-{uuid.uuid4().hex[:8]}",
             playbook_id=playbook.playbook_id,
+            playbook_sha256=digest,
+            cp5_checkpoint_id=cp5_checkpoint_id,
             dry_run=False,
             status="ACTIVE",
             applied_at_utc=now.isoformat().replace("+00:00", "Z"),
             expires_at_utc=exp.isoformat().replace("+00:00", "Z"),
         )
-        self._executions[exec_rec.execution_id] = exec_rec
         self._bb.append_event(
             mission_id=self._mission_id,
             actor="active_defense",
@@ -174,9 +225,10 @@ class ActiveDefenseController:
         rollback_fn: Callable[[str], None],
         now_utc: datetime | None = None,
     ) -> list[ActiveDefenseExecution]:
+        """Roll back any expired ACTIVE containments reconstructed from the Blackboard."""
         now = now_utc or datetime.now(UTC)
         rolled: list[ActiveDefenseExecution] = []
-        for eid, rec in list(self._executions.items()):
+        for rec in self._load_executions_from_blackboard().values():
             if rec.status != "ACTIVE":
                 continue
             exp_dt = datetime.fromisoformat(rec.expires_at_utc.replace("Z", "+00:00"))
@@ -188,7 +240,6 @@ class ActiveDefenseController:
                         "rolled_back_at_utc": now.isoformat().replace("+00:00", "Z"),
                     }
                 )
-                self._executions[eid] = updated
                 self._bb.append_event(
                     mission_id=self._mission_id,
                     actor="active_defense.rollback",

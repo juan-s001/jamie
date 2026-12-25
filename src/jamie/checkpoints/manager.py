@@ -4,13 +4,31 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from pydantic import Field
 
 from jamie.core.blackboard import Blackboard
 from jamie.core.schemas import CheckpointAction, CheckpointId, EventType, StrictModel
 
+ALLOWED_HUMAN_ACTOR_PREFIXES: tuple[str, ...] = ("human:", "cli:", "slack:", "github:", "webhook:")
+
 
 class CheckpointError(ValueError):
     """Raised on invalid checkpoint operations."""
+
+
+def validate_human_actor(actor: str) -> str:
+    """Strict allowlist check: actor must use an authenticated human/channel prefix with non-empty identity."""
+    if not actor or not any(actor.startswith(p) for p in ALLOWED_HUMAN_ACTOR_PREFIXES):
+        raise CheckpointError(
+            f"Checkpoints require an authenticated human/channel actor "
+            f"({', '.join(ALLOWED_HUMAN_ACTOR_PREFIXES)}<id>), got {actor!r}"
+        )
+    _, _, identity = actor.partition(":")
+    if not identity.strip():
+        raise CheckpointError(f"Human actor identity after prefix cannot be empty (got {actor!r})")
+    return actor
 
 
 class CheckpointRecord(StrictModel):
@@ -23,6 +41,7 @@ class CheckpointRecord(StrictModel):
     action: CheckpointAction | None = None
     actor: str | None = None
     note: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
     created_at_utc: str
     expires_at_utc: str
     resolved_at_utc: str | None = None
@@ -35,6 +54,14 @@ class CheckpointManager:
         self._bb = blackboard
         self._mission_id = mission_id
 
+    @property
+    def blackboard(self) -> Blackboard:
+        return self._bb
+
+    @property
+    def mission_id(self) -> str:
+        return self._mission_id
+
     def raise_checkpoint(
         self,
         *,
@@ -43,6 +70,7 @@ class CheckpointManager:
         finding_id: str | None = None,
         timeout_s: int = 3600,
         actor: str = "orchestrator",
+        metadata: dict[str, Any] | None = None,
         now_utc: datetime | None = None,
     ) -> CheckpointRecord:
         now = now_utc or datetime.now(UTC)
@@ -55,6 +83,7 @@ class CheckpointManager:
             finding_id=finding_id,
             summary=summary,
             status="PENDING",
+            metadata=dict(metadata or {}),
             created_at_utc=now.isoformat().replace("+00:00", "Z"),
             expires_at_utc=expires.isoformat().replace("+00:00", "Z"),
         )
@@ -97,6 +126,13 @@ class CheckpointManager:
                 return rec
         raise CheckpointError(f"Unknown checkpoint_id: {checkpoint_id!r}")
 
+    def has_used_nonce(self, nonce: str) -> bool:
+        """Check Blackboard CHECKPOINT_RESOLVED events for a previously consumed approval nonce."""
+        for ev in self._bb.list_events(mission_id=self._mission_id):
+            if ev.event_type == EventType.CHECKPOINT_RESOLVED and ev.payload.get("nonce") == nonce:
+                return True
+        return False
+
     def resolve_checkpoint(
         self,
         *,
@@ -104,28 +140,34 @@ class CheckpointManager:
         action: CheckpointAction,
         actor: str,
         note: str | None = None,
+        nonce: str | None = None,
         now_utc: datetime | None = None,
     ) -> CheckpointRecord:
         rec = self.get_checkpoint(checkpoint_id)
         if rec.status != "PENDING":
             raise CheckpointError(f"Checkpoint {checkpoint_id!r} is already {rec.status}")
-        if not actor or actor.startswith("agent.") or actor.startswith("untrusted"):
-            raise CheckpointError(f"Checkpoints can only be resolved by an authenticated human actor (got {actor!r})")
+        validate_human_actor(actor)
+        if nonce is not None and self.has_used_nonce(nonce):
+            raise CheckpointError(f"Replay detected: nonce {nonce!r} already consumed")
 
         now = now_utc or datetime.now(UTC)
         resolved_ts = now.isoformat().replace("+00:00", "Z")
+        payload: dict[str, Any] = {
+            "checkpoint_id": checkpoint_id,
+            "status": "RESOLVED",
+            "action": action.value,
+            "actor": actor,
+            "note": note,
+            "resolved_at_utc": resolved_ts,
+        }
+        if nonce is not None:
+            payload["nonce"] = nonce
+
         self._bb.append_event(
             mission_id=self._mission_id,
             actor=actor,
             event_type=EventType.CHECKPOINT_RESOLVED,
-            payload={
-                "checkpoint_id": checkpoint_id,
-                "status": "RESOLVED",
-                "action": action.value,
-                "actor": actor,
-                "note": note,
-                "resolved_at_utc": resolved_ts,
-            },
+            payload=payload,
             finding_id=rec.finding_id,
         )
         return self.get_checkpoint(checkpoint_id)

@@ -1,4 +1,4 @@
-"""Multi-channel HMAC-authenticated human checkpoint approval router with nonce replay protection."""
+"""Multi-channel HMAC-authenticated human checkpoint approval router with persistent nonce replay protection."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def sign_approval_token(token: SignedApprovalToken, channel_secret: str) -> Sign
 
 
 class MultiChannelApprovalRouter:
-    """Verifies channel-specific HMAC signatures and prevents nonce replay before resolving checkpoints."""
+    """Verifies channel-specific HMAC signatures and enforces Blackboard-persisted nonce replay protection."""
 
     def __init__(
         self,
@@ -42,12 +42,13 @@ class MultiChannelApprovalRouter:
     ) -> None:
         self._cp = checkpoint_manager
         self._secrets = dict(channel_secrets)
-        self._used_nonces: set[str] = set()
 
     def process_approval(self, token: SignedApprovalToken) -> CheckpointRecord:
         if token.channel not in self._secrets:
             raise CheckpointError(f"Unregistered approval channel: {token.channel!r}")
-        if token.nonce in self._used_nonces:
+        if not token.nonce or not token.nonce.strip():
+            raise CheckpointError("Approval nonce must be non-empty")
+        if self._cp.has_used_nonce(token.nonce):
             raise CheckpointError(f"Replay detected: nonce {token.nonce!r} already used")
 
         expected = hmac.new(
@@ -58,10 +59,10 @@ class MultiChannelApprovalRouter:
         if not hmac.compare_digest(token.signature_hex, expected):
             raise CheckpointError("Invalid approval token signature")
 
-        self._used_nonces.add(token.nonce)
         return self._cp.resolve_checkpoint(
             checkpoint_id=token.checkpoint_id,
             action=token.action,
             actor=f"{token.channel}:{token.actor}",
             note=token.note,
+            nonce=token.nonce,
         )
