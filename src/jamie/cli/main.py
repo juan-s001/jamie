@@ -215,9 +215,28 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from jamie.checkpoints.manager import CheckpointError
+    from jamie.core.blackboard import ChainTamperError, UnauthorizedEventWriterError
+    from jamie.models.router import ModelConfigError
+    from jamie.policy.gateway import PolicyViolationError
+    from jamie.policy.roe import RoEValidationError
+
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except (
+        RoEValidationError,
+        PolicyViolationError,
+        CheckpointError,
+        UnauthorizedEventWriterError,
+        ChainTamperError,
+        ModelConfigError,
+        FileNotFoundError,
+        ValueError,
+    ) as exc:
+        print(json.dumps({"error": str(exc), "type": type(exc).__name__}), file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

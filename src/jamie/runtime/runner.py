@@ -146,12 +146,19 @@ def run_mission(
         else {}
     )
 
-    bb = Blackboard(db_path)
+    import secrets as _secrets
+
+    oracle_secret = _secrets.token_bytes(32) if not dry_run else None
+    bb = Blackboard(db_path, oracle_secret=oracle_secret)
     try:
         vault = SecretsVault(mission_id=roe.mission_id, blackboard=bb)
         redactor = Redactor.from_context(vault=vault, scope_urls=roe.scope.urls)
         policy = PolicyEngine(roe, blackboard=bb, hmac_key=hmac_key)
-        cp_mgr = CheckpointManager(bb, mission_id=roe.mission_id)
+        cp_mgr = CheckpointManager(
+            bb,
+            mission_id=roe.mission_id,
+            require_signed_approvals=(roe.autonomy.tier >= 3),
+        )
 
         orch = DeterministicOrchestrator(
             bb,
@@ -179,11 +186,21 @@ def run_mission(
         candidates = sec.scan_repository(resolved_target) if resolved_target.exists() else []
 
         py_files = sorted(resolved_target.rglob("*.py")) if resolved_target.exists() else []
-        qe = QualityEngineerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)
+        qe = QualityEngineerAgent(
+            mission_id=roe.mission_id,
+            blackboard=bb,
+            policy=policy,
+            oracle_secret=oracle_secret,
+        )
         quality_ok = qe.run_quality_gates(files=py_files).passed if py_files else True
 
         # 2. Blue Team Detection-as-Code validation stage for discovered CWEs
-        blue = BlueTeamAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)
+        blue = BlueTeamAgent(
+            mission_id=roe.mission_id,
+            blackboard=bb,
+            policy=policy,
+            oracle_secret=oracle_secret,
+        )
         detection_passed = 0
         seen_cwes: set[str] = set()
         for cand in candidates:
