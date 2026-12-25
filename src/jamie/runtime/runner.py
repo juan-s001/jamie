@@ -17,7 +17,7 @@ from jamie.core.schemas import CheckpointId, EventType, MissionState, StrictMode
 from jamie.core.state_machine import DeterministicOrchestrator
 from jamie.models.redactor import Redactor, SecretsVault
 from jamie.models.router import ModelRouter, ModelsConfig, load_models_config
-from jamie.oracles.detection import DetectionRule, TelemetryEvent
+from jamie.oracles.detection import DetectionRule, load_telemetry_corpus
 from jamie.policy.gateway import PolicyEngine
 from jamie.policy.roe import RoEValidationError, load_roe, repo_in_scope, verify_roe_authorization
 
@@ -87,28 +87,24 @@ def _read_code_snippet(repo_root: Path, file_path: str, line_number: int, *, rad
     return "\n".join(f"{idx}: {lines[idx - 1]}" for idx in range(start, end + 1))
 
 
-def _blue_team_detection_for_cwe(cwe: str) -> tuple[DetectionRule, list[TelemetryEvent]]:
-    """Build a deterministic CWE-specific detection rule and benign+alert validation corpus."""
-    rule = DetectionRule(
+_CWE_RULE_SPECS: dict[str, dict[str, str]] = {
+    "CWE-862": {"auth_state": "missing_auth", "http_status": "200"},
+    "CWE-89": {"query_mode": "interpolated"},
+    "CWE-78": {"shell_invoked": "true"},
+    "CWE-94": {"eval_sink": "dynamic_eval"},
+    "CWE-502": {"deserializer": "unsafe_loader"},
+    "CWE-22": {"path_contained": "false"},
+}
+
+
+def _blue_team_rule_for_cwe(cwe: str) -> DetectionRule:
+    """Build a CWE-specific detection rule evaluated against the external telemetry corpus."""
+    match_fields = _CWE_RULE_SPECS.get(cwe, {"cwe_category": cwe})
+    return DetectionRule(
         rule_id=f"DET-{cwe}",
-        title=f"Detect anomalous {cwe} pattern",
-        match_fields={"cwe_signal": cwe, "blocked": "true"},
+        title=f"Detect anomalous {cwe} telemetry pattern",
+        match_fields=match_fields,
     )
-    corpus = [
-        TelemetryEvent(
-            event_id=f"alert-{cwe}",
-            source="app_telemetry",
-            fields={"cwe_signal": cwe, "blocked": "true"},
-            expected_alert=True,
-        ),
-        TelemetryEvent(
-            event_id=f"benign-{cwe}",
-            source="app_telemetry",
-            fields={"cwe_signal": "none", "blocked": "false"},
-            expected_alert=False,
-        ),
-    ]
-    return rule, corpus
 
 
 def run_mission(
@@ -194,23 +190,28 @@ def run_mission(
         )
         quality_ok = qe.run_quality_gates(files=py_files).passed if py_files else True
 
-        # 2. Blue Team Detection-as-Code validation stage for discovered CWEs
+        # 2. Blue Team Detection-as-Code validation stage against external telemetry corpus
         blue = BlueTeamAgent(
             mission_id=roe.mission_id,
             blackboard=bb,
             policy=policy,
             oracle_secret=oracle_secret,
         )
+        corpus_path = default_configs / "telemetry_corpus.yaml"
+        if not corpus_path.is_file():
+            corpus_path = Path(__file__).resolve().parents[3] / "configs" / "telemetry_corpus.yaml"
         detection_passed = 0
         seen_cwes: set[str] = set()
-        for cand in candidates:
-            if cand.cwe in seen_cwes:
-                continue
-            seen_cwes.add(cand.cwe)
-            rule, corpus = _blue_team_detection_for_cwe(cand.cwe)
-            det_res = blue.validate_detection_rule(rule=rule, corpus=corpus, finding_id=cand.finding_id)
-            if det_res.passed:
-                detection_passed += 1
+        if corpus_path.is_file():
+            for cand in candidates:
+                if cand.cwe in seen_cwes:
+                    continue
+                seen_cwes.add(cand.cwe)
+                rule = _blue_team_rule_for_cwe(cand.cwe)
+                corpus = load_telemetry_corpus(corpus_path, cand.cwe)
+                det_res = blue.validate_detection_rule(rule=rule, corpus=corpus, finding_id=cand.finding_id)
+                if det_res.passed:
+                    detection_passed += 1
 
         # 3. Per-role multi-model LLM triage, real advisory review, and executive brief
         llm_calls = 0

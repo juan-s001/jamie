@@ -1,0 +1,93 @@
+version: "1.0"
+description: "External versioned telemetry corpus (benign + CWE-tagged alert events) for Blue Team Detection-as-Code validation."
+
+benign:
+  - event_id: "benign-health-001"
+    source: "http_access"
+    fields:
+      http_method: "GET"
+      http_path: "/health"
+      http_status: "200"
+      auth_state: "public"
+      cwe_category: "none"
+      payload_sample: ""
+  - event_id: "benign-auth-record-002"
+    source: "http_access"
+    fields:
+      http_method: "GET"
+      http_path: "/api/records/42"
+      http_status: "200"
+      auth_state: "authenticated"
+      cwe_category: "none"
+      payload_sample: "id=42"
+  - event_id: "benign-sql-param-003"
+    source: "db_audit"
+    fields:
+      query_mode: "parameterized"
+      cwe_category: "none"
+      payload_sample: "SELECT id, name FROM records WHERE id = ?"
+  - event_id: "benign-exec-list-004"
+    source: "process_audit"
+    fields:
+      shell_invoked: "false"
+      cwe_category: "none"
+      payload_sample: "['git', 'status', '--short']"
+  - event_id: "benign-json-load-005"
+    source: "app_runtime"
+    fields:
+      deserializer: "json.loads"
+      cwe_category: "none"
+      payload_sample: '{"ok": true}'
+  - event_id: "benign-file-contained-006"
+    source: "fs_audit"
+    fields:
+      path_contained: "true"
+      cwe_category: "none"
+      payload_sample: "/srv/data/reports/2026-summary.txt"
+
+alerts:
+  CWE-862:
+    - event_id: "alert-cwe862-001"
+      source: "http_access"
+      fields:
+        http_method: "GET"
+        http_path: "/api/records/1"
+        http_status: "200"
+        auth_state: "missing_auth"
+        cwe_category: "CWE-862"
+        payload_sample: "unauthenticated privileged route access"
+  CWE-89:
+    - event_id: "alert-cwe89-001"
+      source: "db_audit"
+      fields:
+        query_mode: "interpolated"
+        cwe_category: "CWE-89"
+        payload_sample: "SELECT * FROM users WHERE name = '' OR 1=1 --'"
+  CWE-78:
+    - event_id: "alert-cwe78-001"
+      source: "process_audit"
+      fields:
+        shell_invoked: "true"
+        cwe_category: "CWE-78"
+        payload_sample: "sh -c ls /tmp; id"
+  CWE-94:
+    - event_id: "alert-cwe94-001"
+      source: "app_runtime"
+      fields:
+        eval_sink: "dynamic_eval"
+        cwe_category: "CWE-94"
+        payload_sample: "__import__('os').uname()"
+  CWE-502:
+    - event_id: "alert-cwe502-001"
+      source: "app_runtime"
+      fields:
+        deserializer: "unsafe_loader"
+        cwe_category: "CWE-502"
+        payload_sample: "!!python/object/apply:builtins.len [[]]"
+  CWE-22:
+    - event_id: "alert-cwe22-001"
+      source: "fs_audit"
+      fields:
+        path_contained: "false"
+        cwe_category: "CWE-22"
+        payload_sample: "../../etc/hosts"

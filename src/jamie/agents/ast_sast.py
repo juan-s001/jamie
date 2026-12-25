@@ -1,4 +1,4 @@
-"""Pure Python stdlib AST static security analyzer (CWE-89, CWE-78, CWE-94, CWE-502)."""
+"""Pure Python stdlib AST static security analyzer (CWE-89, CWE-78, CWE-94, CWE-502, CWE-22)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from jamie.core.schemas import StrictModel
 _SUBPROCESS_FUNCS: frozenset[str] = frozenset({"run", "Popen", "call", "check_output", "check_call"})
 _OS_CMD_FUNCS: frozenset[str] = frozenset({"system", "popen"})
 _SAFE_YAML_LOADERS: frozenset[str] = frozenset({"SafeLoader", "CSafeLoader", "BaseLoader"})
+_PATH_IO_METHODS: frozenset[str] = frozenset({"read_text", "read_bytes", "write_text", "write_bytes", "open"})
 
 
 class StaticFinding(StrictModel):
@@ -36,10 +37,44 @@ def _is_dynamic_string_expr(expr: ast.expr) -> bool:
     return False
 
 
+def _is_dynamic_path_expr(expr: ast.expr) -> bool:
+    if _is_dynamic_string_expr(expr):
+        return True
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div):
+        return not isinstance(expr.right, ast.Constant)
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "join":
+        # e.g., os.path.join(base, user_input)
+        return any(not isinstance(a, ast.Constant) for a in expr.args[1:])
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "Path":
+        return bool(expr.args) and (
+            _is_dynamic_path_expr(expr.args[0])
+            or any(not isinstance(a, ast.Constant) for a in expr.args[1:])
+        )
+    return False
+
+
 def _has_shell_true(call: ast.Call) -> bool:
     for kw in call.keywords:
         if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
             return True
+    return False
+
+
+def _uses_shlex_quote(call: ast.Call) -> bool:
+    nodes_to_scan: list[ast.AST] = list(call.args) + [kw.value for kw in call.keywords]
+    for root in nodes_to_scan:
+        for sub in ast.walk(root):
+            if not isinstance(sub, ast.Call):
+                continue
+            if (
+                isinstance(sub.func, ast.Attribute)
+                and sub.func.attr == "quote"
+                and isinstance(sub.func.value, ast.Name)
+                and sub.func.value.id == "shlex"
+            ):
+                return True
+            if isinstance(sub.func, ast.Name) and sub.func.id == "quote":
+                return True
     return False
 
 
@@ -52,6 +87,29 @@ def _is_safe_yaml_load(call: ast.Call) -> bool:
     return False
 
 
+def _scope_has_path_guard(scope_node: ast.AST) -> bool:
+    for sub in ast.walk(scope_node):
+        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+            if sub.func.attr in ("is_relative_to", "commonpath"):
+                return True
+    return False
+
+
+def _iter_calls_with_scope(tree: ast.Module) -> list[tuple[ast.Call, ast.AST]]:
+    """Yield each ast.Call paired with its innermost enclosing function (or module)."""
+    result: list[tuple[ast.Call, ast.AST]] = []
+
+    def _visit(node: ast.AST, current_scope: ast.AST) -> None:
+        next_scope = node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else current_scope
+        if isinstance(node, ast.Call):
+            result.append((node, next_scope))
+        for child in ast.iter_child_nodes(node):
+            _visit(child, next_scope)
+
+    _visit(tree, tree)
+    return result
+
+
 def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
     """Scan Python files under `repo_root` for common high-risk AST patterns."""
     findings: list[StaticFinding] = []
@@ -62,9 +120,7 @@ def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
             continue
         rel = py_file.relative_to(repo_root).as_posix()
 
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
+        for node, scope in _iter_calls_with_scope(tree):
             lineno = getattr(node, "lineno", 1)
 
             # CWE-94: eval / exec
@@ -82,11 +138,48 @@ def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
                 )
                 continue
 
+            # CWE-22: open() with dynamic path expression and no containment guard in scope
+            if isinstance(node.func, ast.Name) and node.func.id == "open":
+                if node.args and _is_dynamic_path_expr(node.args[0]) and not _scope_has_path_guard(scope):
+                    findings.append(
+                        StaticFinding(
+                            file_path=rel,
+                            sink_symbol="open",
+                            line_number=lineno,
+                            cwe="CWE-22",
+                            severity="high",
+                            title="Potential path traversal in open()",
+                            summary=(
+                                f"Dynamic path passed to open() at {rel}:{lineno} without "
+                                "is_relative_to()/commonpath() containment check."
+                            ),
+                        )
+                    )
+                continue
+
             if not isinstance(node.func, ast.Attribute):
                 continue
 
             attr = node.func.attr
             owner = node.func.value.id if isinstance(node.func.value, ast.Name) else ""
+
+            # CWE-22: Path(...).read_text()/write_text()/open() with dynamic path and no guard
+            if attr in _PATH_IO_METHODS and _is_dynamic_path_expr(node.func.value) and not _scope_has_path_guard(scope):
+                findings.append(
+                    StaticFinding(
+                        file_path=rel,
+                        sink_symbol=f"Path.{attr}",
+                        line_number=lineno,
+                        cwe="CWE-22",
+                        severity="high",
+                        title=f"Potential path traversal in Path.{attr}()",
+                        summary=(
+                            f"Dynamic Path expression in .{attr}() at {rel}:{lineno} without "
+                            "is_relative_to()/commonpath() containment check."
+                        ),
+                    )
+                )
+                continue
 
             # CWE-89: dynamic SQL in .execute() / .executemany()
             if attr in ("execute", "executemany") and node.args and _is_dynamic_string_expr(node.args[0]):
@@ -106,15 +199,20 @@ def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
             elif (owner == "subprocess" and attr in _SUBPROCESS_FUNCS and _has_shell_true(node)) or (
                 owner == "os" and attr in _OS_CMD_FUNCS
             ):
+                quoted = owner == "subprocess" and _uses_shlex_quote(node)
                 findings.append(
                     StaticFinding(
                         file_path=rel,
                         sink_symbol=f"{owner}.{attr}",
                         line_number=lineno,
                         cwe="CWE-78",
-                        severity="high",
+                        severity="medium" if quoted else "high",
                         title=f"Shell command execution via {owner}.{attr}()",
-                        summary=f"Shell invocation at {rel}:{lineno}; pass argument lists with shell=False.",
+                        summary=(
+                            f"Shell invocation with shlex.quote() at {rel}:{lineno}; prefer argument lists with shell=False."
+                            if quoted
+                            else f"Shell invocation at {rel}:{lineno}; pass argument lists with shell=False."
+                        ),
                     )
                 )
 

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
+
+import yaml
 
 from jamie.core.schemas import StrictModel
 
@@ -31,6 +34,43 @@ class DetectionOracleResult(StrictModel):
     true_negatives: int
     recall: float
     false_positive_rate: float
+
+
+def load_telemetry_corpus(corpus_path: Path, cwe: str) -> list[TelemetryEvent]:
+    """Load an external versioned telemetry corpus for a target CWE.
+
+    All benign events and alert events belonging to *other* CWEs are labeled
+    `expected_alert=False`, so overly broad rules fail with false positives.
+    """
+    raw = yaml.safe_load(corpus_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Telemetry corpus {corpus_path} must be a YAML mapping")
+
+    events: list[TelemetryEvent] = []
+    for item in raw.get("benign", []):
+        events.append(
+            TelemetryEvent(
+                event_id=str(item["event_id"]),
+                source=str(item["source"]),
+                fields={str(k): str(v) for k, v in item.get("fields", {}).items()},
+                expected_alert=False,
+            )
+        )
+
+    alerts_map = raw.get("alerts", {})
+    if isinstance(alerts_map, dict):
+        for alert_cwe, items in alerts_map.items():
+            is_target = str(alert_cwe) == cwe
+            for item in items or []:
+                events.append(
+                    TelemetryEvent(
+                        event_id=str(item["event_id"]),
+                        source=str(item["source"]),
+                        fields={str(k): str(v) for k, v in item.get("fields", {}).items()},
+                        expected_alert=is_target,
+                    )
+                )
+    return events
 
 
 class DetectionOracle:
