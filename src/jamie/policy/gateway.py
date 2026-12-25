@@ -170,16 +170,62 @@ class PolicyEngine:
                 f"Role {agent_role!r} is not permitted to invoke tool {tool_name!r}"
             )
 
-        if target_url is not None and not url_in_scope(target_url, self._roe):
+        if target_url is not None:
+            if not url_in_scope(target_url, self._roe):
+                self._log_violation(
+                    agent_role=agent_role,
+                    tool_name=tool_name,
+                    reason=f"target URL {target_url!r} is out of RoE scope or blocked",
+                    finding_id=finding_id,
+                )
+                raise PolicyViolationError(
+                    f"Target URL {target_url!r} is out of RoE scope or blocked"
+                )
+            self._enforce_egress_guard(
+                agent_role=agent_role,
+                tool_name=tool_name,
+                target_url=target_url,
+                finding_id=finding_id,
+            )
+
+    def _enforce_egress_guard(
+        self,
+        *,
+        agent_role: str,
+        tool_name: str,
+        target_url: str,
+        finding_id: str | None,
+    ) -> None:
+        """Apply punycode/IDNA normalization and IP/6to4/metadata egress validation."""
+        from urllib.parse import urlparse
+
+        from jamie.policy.egress import EgressBlockedError, is_blocked_ip, normalize_hostname, validate_egress_target
+
+        parsed = urlparse(target_url)
+        host = parsed.hostname or ""
+        try:
+            norm_host = normalize_hostname(host)
+            # Direct IP literals are checked immediately regardless of network_mode
+            try:
+                if is_blocked_ip(norm_host, allow_loopback=(self._roe.scope.network_mode == "docker_internal")):
+                    raise EgressBlockedError(f"Direct IP {norm_host!r} is blocked by egress policy")
+            except ValueError:
+                # Hostname (not an IP literal): in egress_proxy mode also resolve & validate DNS IPs
+                if self._roe.scope.network_mode == "egress_proxy":
+                    allowed = frozenset(
+                        normalize_hostname(urlparse(u).hostname or "")
+                        for u in self._roe.scope.urls
+                        if urlparse(u).hostname
+                    )
+                    validate_egress_target(target_url, allowed_hosts=allowed, allow_loopback=False)
+        except EgressBlockedError as exc:
             self._log_violation(
                 agent_role=agent_role,
                 tool_name=tool_name,
-                reason=f"target URL {target_url!r} is out of RoE scope or blocked",
+                reason=str(exc),
                 finding_id=finding_id,
             )
-            raise PolicyViolationError(
-                f"Target URL {target_url!r} is out of RoE scope or blocked"
-            )
+            raise PolicyViolationError(str(exc)) from exc
 
     def _log_violation(
         self,

@@ -7,23 +7,55 @@ from pathlib import Path, PurePosixPath
 
 from jamie.core.schemas import normalize_posix_path
 
+_TEST_DIR_NAMES: frozenset[str] = frozenset({"test", "tests", "__tests__"})
+
 _SWE_DENIED_EXACT_NAMES: frozenset[str] = frozenset(
     {
         "conftest.py",
+        "sitecustomize.py",
+        "usercustomize.py",
         "pyproject.toml",
         "setup.cfg",
         "setup.py",
         "pytest.ini",
         "tox.ini",
+        "noxfile.py",
         "makefile",
         "purpleguard.toml",
         "roe.yaml",
+        ".coveragerc",
+        ".gitlab-ci.yml",
+        "jenkinsfile",
+        "package.json",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "pipfile",
+        "pipfile.lock",
+        "poetry.lock",
+        "uv.lock",
     }
 )
 
 
 class PathGuardViolationError(PermissionError):
     """Raised when SWE or Test Engineer attempts to modify a disallowed repository path."""
+
+
+def _is_test_path(parts_lower: tuple[str, ...], lower_name: str) -> bool:
+    if any(part in _TEST_DIR_NAMES for part in parts_lower[:-1]):
+        return True
+    if lower_name.startswith("test_") and lower_name.endswith(".py"):
+        return True
+    if lower_name.endswith(("_test.py", ".test.js", ".test.ts", ".spec.js", ".spec.ts")):
+        return True
+    return False
+
+
+def _is_requirements_file(lower_name: str) -> bool:
+    return lower_name == "requirements.txt" or (
+        lower_name.startswith("requirements") and lower_name.endswith(".txt")
+    )
 
 
 def validate_test_suite_paths(paths: list[str]) -> list[str]:
@@ -35,11 +67,11 @@ def validate_test_suite_paths(paths: list[str]) -> list[str]:
         norm = normalize_posix_path(raw)
         pure = PurePosixPath(norm)
         parts = pure.parts
-        if len(parts) < 2 or parts[0] != "tests":
+        if len(parts) < 2 or parts[0].lower() != "tests":
             raise PathGuardViolationError(
                 f"TestSuitePatch path must reside under tests/: {raw!r}"
             )
-        if not (pure.name.startswith("test_") and pure.name.endswith(".py")):
+        if not (pure.name.lower().startswith("test_") and pure.name.lower().endswith(".py")):
             raise PathGuardViolationError(
                 f"TestSuitePatch filename must match test_*.py: {raw!r}"
             )
@@ -52,32 +84,32 @@ def validate_patch_candidate_paths(
     *,
     allow_config_edit: bool = False,
 ) -> list[str]:
-    """SWE is hard-denied from editing tests/**, test/build configs, CI, or Dockerfiles unless CP-3 elevated."""
+    """SWE is hard-denied from editing tests (case-insensitive, anywhere), CI, build/dep configs, or Python startup hooks."""
     if not paths:
         raise PathGuardViolationError("PatchCandidate must modify at least one file")
     normalized: list[str] = []
     for raw in paths:
         norm = normalize_posix_path(raw)
         pure = PurePosixPath(norm)
-        parts = pure.parts
+        parts_lower = tuple(p.lower() for p in pure.parts)
         lower_name = pure.name.lower()
 
-        if parts[0] == "tests":
+        if _is_test_path(parts_lower, lower_name):
             raise PathGuardViolationError(
-                f"SWE PatchCandidate is hard-denied from editing tests/**: {raw!r}"
+                f"SWE PatchCandidate is hard-denied from editing test files: {raw!r}"
             )
         if not allow_config_edit:
-            if lower_name in _SWE_DENIED_EXACT_NAMES:
+            if lower_name in _SWE_DENIED_EXACT_NAMES or _is_requirements_file(lower_name):
                 raise PathGuardViolationError(
-                    f"SWE PatchCandidate cannot edit config file {raw!r} without CP-3 elevation"
+                    f"SWE PatchCandidate cannot edit config/dependency/hook file {raw!r} without CP-3 elevation"
                 )
             if lower_name.startswith("dockerfile") or lower_name.endswith(".dockerfile"):
                 raise PathGuardViolationError(
                     f"SWE PatchCandidate cannot edit Dockerfile {raw!r} without CP-3 elevation"
                 )
-            if len(parts) >= 2 and parts[0] == ".github" and parts[1] == "workflows":
+            if ".github" in parts_lower or ".circleci" in parts_lower:
                 raise PathGuardViolationError(
-                    f"SWE PatchCandidate cannot edit CI workflow {raw!r} without CP-3 elevation"
+                    f"SWE PatchCandidate cannot edit CI configuration {raw!r} without CP-3 elevation"
                 )
         normalized.append(norm)
     return normalized
@@ -92,6 +124,26 @@ def git_head_sha(repo_path: Path) -> str:
         check=True,
     )
     return proc.stdout.strip()
+
+
+def git_changed_files(worktree_path: Path) -> list[str]:
+    """Return actual modified, staged, and untracked file paths in `worktree_path`."""
+    proc = subprocess.run(
+        ["git", "-C", str(worktree_path), "status", "--porcelain", "-uall"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    changed: list[str] = []
+    for line in proc.stdout.splitlines():
+        if len(line) < 4:
+            continue
+        path_part = line[3:].strip()
+        if " -> " in path_part:
+            path_part = path_part.split(" -> ", 1)[1].strip()
+        if path_part:
+            changed.append(normalize_posix_path(path_part.strip('"')))
+    return changed
 
 
 def create_isolated_worktree(repo_path: Path, worktree_path: Path, commit_sha: str) -> Path:

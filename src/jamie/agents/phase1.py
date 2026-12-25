@@ -142,16 +142,23 @@ class SweAgent(BaseSpecialistAgent):
         *,
         finding_id: str,
         diff_summary: str,
-        touched_files: list[str],
-    ) -> None:
+        touched_files: list[str] | None = None,
+        worktree_path: Path | None = None,
+        allow_config_edit: bool = False,
+    ) -> list[str]:
         self._authorize("worktree.apply_patch", finding_id=finding_id)
+        from jamie.core.worktree import git_changed_files, validate_patch_candidate_paths
+
+        actual_files = git_changed_files(worktree_path) if worktree_path is not None else list(touched_files or [])
+        validated = validate_patch_candidate_paths(actual_files, allow_config_edit=allow_config_edit)
         self._bb.append_event(
             mission_id=self.mission_id,
             actor=self.agent_id,
             event_type=EventType.PATCH_CANDIDATE_CREATED,
-            payload={"diff_summary": diff_summary, "touched_files": touched_files},
+            payload={"diff_summary": diff_summary, "touched_files": validated},
             finding_id=finding_id,
         )
+        return validated
 
 
 class TestEngineerAgent(BaseSpecialistAgent):
@@ -168,15 +175,27 @@ class TestEngineerAgent(BaseSpecialistAgent):
             advisory_only=False,
         )
 
-    def record_test_patch(self, *, finding_id: str, test_files: list[str], summary: str) -> None:
+    def record_test_patch(
+        self,
+        *,
+        finding_id: str,
+        test_files: list[str] | None = None,
+        summary: str,
+        worktree_path: Path | None = None,
+    ) -> list[str]:
         self._authorize("worktree.write_test", finding_id=finding_id)
+        from jamie.core.worktree import git_changed_files, validate_test_suite_paths
+
+        actual_files = git_changed_files(worktree_path) if worktree_path is not None else list(test_files or [])
+        validated = validate_test_suite_paths(actual_files)
         self._bb.append_event(
             mission_id=self.mission_id,
             actor=self.agent_id,
             event_type=EventType.TEST_SUITE_PATCH_CREATED,
-            payload={"test_files": test_files, "summary": summary},
+            payload={"test_files": validated, "summary": summary},
             finding_id=finding_id,
         )
+        return validated
 
 
 class AdvisoryReviewerAgent(BaseSpecialistAgent):

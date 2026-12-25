@@ -75,10 +75,16 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _validate_endpoint_url(base_url: str, *, is_local: bool) -> str:
+    from jamie.policy.egress import EgressBlockedError, is_blocked_ip, normalize_hostname
+
     parsed = urlparse(base_url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ModelConfigError(f"Invalid model base_url: {base_url!r}")
-    host = parsed.hostname.lower()
+    try:
+        host = normalize_hostname(parsed.hostname)
+    except EgressBlockedError as exc:
+        raise ModelConfigError(str(exc)) from exc
+
     if parsed.scheme != "https" and host not in _LOCALHOST_NAMES:
         raise ModelConfigError(
             f"Non-localhost model endpoint must use https:// (got {base_url!r})"
@@ -87,6 +93,14 @@ def _validate_endpoint_url(base_url: str, *, is_local: bool) -> str:
         raise ModelConfigError(
             f"Profile marked local=true must point to localhost (got {base_url!r})"
         )
+    if not is_local and host not in _LOCALHOST_NAMES:
+        blocked = False
+        try:
+            blocked = is_blocked_ip(host, allow_loopback=False)
+        except ValueError:
+            blocked = False
+        if blocked:
+            raise ModelConfigError(f"Model endpoint IP {host!r} is blocked by egress policy")
     return base_url.rstrip("/")
 
 
