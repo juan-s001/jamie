@@ -91,7 +91,7 @@ def run_mission(
             prioritized = plan.prioritized_endpoints
 
         sec = SecurityEngineerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)
-        candidates = sec.scan_unauthenticated_routes(resolved_target) if resolved_target.exists() else []
+        candidates = sec.scan_repository(resolved_target) if resolved_target.exists() else []
 
         py_files = sorted(resolved_target.rglob("*.py")) if resolved_target.exists() else []
         qe = QualityEngineerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)

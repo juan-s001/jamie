@@ -88,6 +88,34 @@ class SecurityEngineerAgent(BaseSpecialistAgent):
                 candidates.append(cand)
         return candidates
 
+    def scan_repository(self, repo_root: Path, *, asset_id: str = "local-repo") -> list[Candidate]:
+        """Run both AST route/authz inventory and AST static security checks (CWE-89/78/94/502)."""
+        from jamie.agents.ast_sast import scan_python_ast_sast
+
+        candidates = self.scan_unauthenticated_routes(repo_root, asset_id=asset_id)
+        for sf in scan_python_ast_sast(repo_root):
+            cand = Candidate(
+                finding_id=f"cand-{uuid.uuid4().hex[:8]}",
+                asset_id=asset_id,
+                sink_symbol=sf.sink_symbol,
+                file_path=sf.file_path,
+                cwe=sf.cwe,
+                title=sf.title,
+                source_tool="ast_sast",
+                line_number=sf.line_number,
+                severity=sf.severity,
+                summary=sf.summary,
+            )
+            self._bb.append_event(
+                mission_id=self.mission_id,
+                actor=self.agent_id,
+                event_type=EventType.CANDIDATE_CREATED,
+                payload=cand.model_dump(mode="json"),
+                finding_id=cand.finding_id,
+            )
+            candidates.append(cand)
+        return candidates
+
 
 class VerifierAgent(BaseSpecialistAgent):
     """Records oracle verification results for candidates via PolicyEngine + VerificationOracle."""

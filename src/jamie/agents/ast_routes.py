@@ -43,8 +43,37 @@ def _extract_route_path(dec: ast.expr) -> str | None:
     return None
 
 
+_HTTP_HANDLER_METHODS: frozenset[str] = frozenset({"do_GET", "do_POST", "do_PUT", "do_PATCH", "do_DELETE"})
+
+
+def _extract_http_server_routes(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[list[tuple[str, int]], bool]:
+    """Detect `path == '/api/...'` or `path.startswith('/api/...')` branches in stdlib http.server handlers."""
+    routes: list[tuple[str, int]] = []
+    source_tokens: list[str] = []
+    for sub in ast.walk(fn_node):
+        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+            source_tokens.append(sub.value.lower())
+        if isinstance(sub, ast.Compare):
+            for comp in sub.comparators:
+                if isinstance(comp, ast.Constant) and isinstance(comp.value, str) and comp.value.startswith("/api/"):
+                    routes.append((comp.value, getattr(sub, "lineno", fn_node.lineno)))
+        elif (
+            isinstance(sub, ast.Call)
+            and isinstance(sub.func, ast.Attribute)
+            and sub.func.attr == "startswith"
+            and sub.args
+            and isinstance(sub.args[0], ast.Constant)
+            and isinstance(sub.args[0].value, str)
+            and sub.args[0].value.startswith("/api/")
+        ):
+            routes.append((sub.args[0].value, getattr(sub, "lineno", fn_node.lineno)))
+
+    has_auth_check = any(tok in ("authorization", "x-api-key", "bearer") for tok in source_tokens)
+    return routes, has_auth_check
+
+
 def discover_python_routes(repo_root: Path) -> list[RouteInventoryItem]:
-    """Walk Python files under `repo_root` and inventory decorated HTTP routes and auth decorators."""
+    """Walk Python files under `repo_root` and inventory decorator and http.server routes + auth checks."""
     items: list[RouteInventoryItem] = []
     for py_file in sorted(repo_root.rglob("*.py")):
         try:
@@ -76,4 +105,18 @@ def discover_python_routes(repo_root: Path) -> list[RouteInventoryItem]:
                         has_auth_decorator=bool(auth_decs),
                     )
                 )
+
+            if not route_paths and node.name in _HTTP_HANDLER_METHODS:
+                http_routes, has_auth_check = _extract_http_server_routes(node)
+                for rpath, lineno in http_routes:
+                    items.append(
+                        RouteInventoryItem(
+                            file_path=rel,
+                            function_name=node.name,
+                            line_start=lineno,
+                            route_path=rpath,
+                            auth_decorators=["header_auth"] if has_auth_check else [],
+                            has_auth_decorator=has_auth_check,
+                        )
+                    )
     return items
