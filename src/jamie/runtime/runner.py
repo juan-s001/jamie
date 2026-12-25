@@ -54,18 +54,37 @@ def _resolve_role_profile(
 
 
 def _parse_reviewer_response(raw_text: str) -> tuple[bool, list[str]]:
-    """Parse structured JSON or conservative text review response without blindly concurring."""
+    """Fail-closed parser: only explicit JSON `{"concurs": true}` counts as concurrence."""
+    cleaned = raw_text.strip()
+    if not cleaned:
+        return False, ["Empty reviewer response; fail-closed (concurs=False)"]
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if len(lines) >= 3 and lines[-1].strip().startswith("```"):
+            cleaned = "\n".join(lines[1:-1]).strip()
     try:
-        parsed = json.loads(raw_text)
-        if isinstance(parsed, dict) and isinstance(parsed.get("concurs"), bool):
-            comments = parsed.get("comments")
-            comment_list = [str(c) for c in comments] if isinstance(comments, list) else [raw_text[:500]]
-            return bool(parsed["concurs"]), comment_list
+        parsed = json.loads(cleaned)
     except json.JSONDecodeError:
-        pass
-    lower = raw_text.lower()
-    disagrees = any(tok in lower for tok in ("disagree", "reject", "do not concur", "concurs: false", "concern"))
-    return (not disagrees), [raw_text[:500] or "No reviewer comment"]
+        return False, [f"Unparseable reviewer response (fail-closed): {raw_text[:300]}"]
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("concurs"), bool):
+        return False, [f"Reviewer JSON missing boolean 'concurs' (fail-closed): {raw_text[:300]}"]
+    comments = parsed.get("comments")
+    comment_list = [str(c) for c in comments] if isinstance(comments, list) and comments else [cleaned[:300]]
+    return parsed["concurs"] is True, comment_list
+
+
+def _read_code_snippet(repo_root: Path, file_path: str, line_number: int, *, radius: int = 8) -> str:
+    """Read a bounded code snippet around `file_path:line_number` for specialist review."""
+    full_path = (repo_root / file_path).resolve()
+    try:
+        if not full_path.is_relative_to(repo_root.resolve()) or not full_path.is_file():
+            return ""
+        lines = full_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    start = max(1, line_number - radius)
+    end = min(len(lines), line_number + radius)
+    return "\n".join(f"{idx}: {lines[idx - 1]}" for idx in range(start, end + 1))
 
 
 def _blue_team_detection_for_cwe(cwe: str) -> tuple[DetectionRule, list[TelemetryEvent]]:
@@ -180,6 +199,7 @@ def run_mission(
         llm_calls = 0
         llm_cost = 0.0
         models_used: dict[str, str] = {}
+        reviewer_verdicts: dict[str, tuple[bool, list[str]]] = {}
         if models_path is not None and not dry_run and candidates:
             models_cfg = load_models_config(models_path)
             router = ModelRouter(
@@ -197,12 +217,15 @@ def run_mission(
             for cand in candidates:
                 if llm_cost >= roe.budgets.max_cost_usd_mission and roe.budgets.max_cost_usd_mission > 0:
                     break
+                snippet = _read_code_snippet(resolved_target, cand.file_path, cand.line_number)
+                code_block = f"\nCode context:\n```python\n{snippet}\n```" if snippet else ""
+
                 sec_res = router.complete_sync(
                     profile_name=sec_profile,
                     system_prompt="You are Jamie's Security Engineer. Provide a concise remediation recommendation.",
                     user_prompt=(
                         f"Finding {cand.finding_id} ({cand.cwe}) at {cand.file_path}:{cand.line_number}: "
-                        f"{cand.title}. {cand.summary}"
+                        f"{cand.title}. {cand.summary}{code_block}"
                     ),
                     actor="security_engineer",
                     finding_id=cand.finding_id,
@@ -225,11 +248,12 @@ def run_mission(
                 rev_res = router.complete_sync(
                     profile_name=rev_profile,
                     system_prompt=(
-                        'You are Jamie\'s independent Advisory Reviewer. Respond with JSON: '
+                        'You are Jamie\'s independent Advisory Reviewer. Respond ONLY with JSON: '
                         '{"concurs": true|false, "comments": ["..."]}.'
                     ),
                     user_prompt=(
-                        f"Review remediation for {cand.finding_id} ({cand.cwe}): {sec_res.content[:1000]}"
+                        f"Review remediation for {cand.finding_id} ({cand.cwe}) at {cand.file_path}:{cand.line_number}.\n"
+                        f"Proposed fix: {sec_res.content[:1000]}{code_block}"
                     ),
                     actor="reviewer_engineer",
                     finding_id=cand.finding_id,
@@ -238,6 +262,7 @@ def run_mission(
                 llm_cost += rev_res.cost_usd
                 models_used["reviewer_engineer"] = rev_res.model
                 concurs, comments = _parse_reviewer_response(rev_res.content)
+                reviewer_verdicts[cand.finding_id] = (concurs, comments)
                 reviewer.submit_review(finding_id=cand.finding_id, concurs=concurs, comments=comments)
 
             if llm_cost < roe.budgets.max_cost_usd_mission or roe.budgets.max_cost_usd_mission == 0:
@@ -255,12 +280,21 @@ def run_mission(
         pending_cp_ids: list[str] = []
         if candidates and not dry_run:
             for cand in candidates:
+                cp_meta: dict[str, object] = {}
+                review_suffix = ""
+                if cand.finding_id in reviewer_verdicts:
+                    r_concurs, r_comments = reviewer_verdicts[cand.finding_id]
+                    cp_meta["reviewer_concurs"] = r_concurs
+                    cp_meta["reviewer_comments"] = r_comments
+                    verdict_label = "CONCURS" if r_concurs else "DOES NOT CONCUR"
+                    review_suffix = f" | Reviewer: {verdict_label} ({r_comments[0][:120]})"
                 cp = cp_mgr.raise_checkpoint(
                     checkpoint_type=CheckpointId.CP_4,
-                    summary=f"Review finding {cand.finding_id} ({cand.cwe}): {cand.title}",
+                    summary=f"Review finding {cand.finding_id} ({cand.cwe}): {cand.title}{review_suffix}",
                     finding_id=cand.finding_id,
                     timeout_s=roe.autonomy.checkpoint_timeout_s,
                     actor="orchestrator",
+                    metadata=cp_meta,
                 )
                 pending_cp_ids.append(cp.checkpoint_id)
             orch = DeterministicOrchestrator.resume_from_blackboard(bb, roe.mission_id)

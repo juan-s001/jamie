@@ -106,9 +106,9 @@ def test_multimodel_per_role_routing_real_reviewer_and_blue_team_stage(tmp_path:
         assert summary.detection_rules_passed >= 1
         assert summary.llm_calls == 3
         assert summary.models_used_by_role["security_engineer"] == "deep-model"
-        assert summary.models_used_by_role["reviewer_engineer"] == "deep-model"
+        assert summary.models_used_by_role["reviewer_engineer"] == "fast-model"
         assert summary.models_used_by_role["manager"] == "fast-model"
-        assert seen_models == ["deep-model", "deep-model", "fast-model"]
+        assert seen_models == ["deep-model", "fast-model", "fast-model"]
 
         with Blackboard(db_path) as bb:
             reviews = [

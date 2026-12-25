@@ -2,7 +2,7 @@ version: "1.0"
 agent_id: "reviewer_engineer"
 kind: "core"
 advisory_only: true
-model_profile: "deep_reasoning"
+model_profile: "code_precision"
 wakes_on: ["PATCH_CANDIDATE_CREATED"]
 allowed_tools: ["repo.read", "blackboard.read"]
 max_turns: 8

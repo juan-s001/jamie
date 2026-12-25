@@ -33,6 +33,8 @@ def _collect_findings_summary(blackboard: Blackboard, mission_id: str) -> dict[s
                 "file_path": "unknown",
                 "line_start": 1,
                 "cwe": None,
+                "reviewer_concurs": None,
+                "reviewer_comments": [],
                 "events": 0,
             },
         )
@@ -45,6 +47,9 @@ def _collect_findings_summary(blackboard: Blackboard, mission_id: str) -> dict[s
             entry["state"] = "CANDIDATE"
         elif ev.event_type == EventType.FINDING_STATE_CHANGED:
             entry["state"] = ev.payload.get("to") or ev.payload.get("to_state") or entry["state"]
+        elif ev.event_type == EventType.REVIEW_NOTE_RECORDED:
+            entry["reviewer_concurs"] = ev.payload.get("concurs")
+            entry["reviewer_comments"] = list(ev.payload.get("comments") or [])
     return findings
 
 
@@ -83,7 +88,20 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
                         {
                             "ruleId": str(f.get("cwe") or "JAMIE-FINDING"),
                             "level": "warning" if f["state"] not in ("VERIFIED", "ESCALATED") else "error",
-                            "message": {"text": f"[{f['state']}] {f['title']}"},
+                            "message": {
+                                "text": (
+                                    f"[{f['state']}] {f['title']}"
+                                    + (
+                                        f" (Reviewer: {'CONCURS' if f['reviewer_concurs'] else 'DOES NOT CONCUR'})"
+                                        if f.get("reviewer_concurs") is not None
+                                        else ""
+                                    )
+                                )
+                            },
+                            "properties": {
+                                "reviewer_concurs": f.get("reviewer_concurs"),
+                                "reviewer_comments": f.get("reviewer_comments", []),
+                            },
                             "locations": [
                                 {
                                     "physicalLocation": {
@@ -107,12 +125,17 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
             f"- **Audit Hash Chain**: {'VALID' if hash_ok else f'INVALID ({hash_err})'}",
             f"- **Total Findings**: {len(findings)}",
             "",
-            "| Finding ID | State | CWE | Location | Title |",
-            "| :--- | :--- | :--- | :--- | :--- |",
+            "| Finding ID | State | Reviewer | CWE | Location | Title |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- |",
         ]
         for f in findings:
+            rev = "-"
+            if f.get("reviewer_concurs") is True:
+                rev = "CONCURS"
+            elif f.get("reviewer_concurs") is False:
+                rev = "DOES NOT CONCUR"
             lines.append(
-                f"| `{f['finding_id']}` | `{f['state']}` | `{f.get('cwe') or '-'}` | "
+                f"| `{f['finding_id']}` | `{f['state']}` | `{rev}` | `{f.get('cwe') or '-'}` | "
                 f"`{f['file_path']}:{f['line_start']}` | {f['title']} |"
             )
         return "\n".join(lines) + "\n"
