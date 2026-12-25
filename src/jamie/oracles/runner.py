@@ -110,13 +110,25 @@ class TestOracle:
 
 
 def deterministic_variants(base_input: str) -> list[tuple[str, str]]:
-    """Generate deterministic non-destructive input normalization variants for replay checks."""
+    """Generate deterministic non-destructive encoding and normalization variants for replay checks."""
+    from urllib.parse import quote
+
+    url_enc = quote(base_input, safe="")
+    double_enc = quote(url_enc, safe="")
+    double_slash = base_input.replace("/", "//") if "/" in base_input else f"//{base_input}"
+    dot_segment = base_input.replace("/", "/./", 1) if "/" in base_input else f"./{base_input}"
+    unicode_esc = "".join(f"\\u{ord(ch):04x}" if i == 0 else ch for i, ch in enumerate(base_input))
     return [
         ("original", base_input),
         ("trimmed", base_input.strip()),
         ("padded_whitespace", f" {base_input} "),
         ("uppercase", base_input.upper()),
         ("lowercase", base_input.lower()),
+        ("url_encoded", url_enc),
+        ("double_url_encoded", double_enc),
+        ("double_slash", double_slash),
+        ("dot_segment", dot_segment),
+        ("unicode_escaped", unicode_esc),
     ]
 
 

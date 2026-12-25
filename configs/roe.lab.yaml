@@ -1,3 +1,6 @@
+# Unsigned local-lab Rules of Engagement template.
+# For live (non-dry-run) runs, sign this file with HMAC-SHA256 (`sign_roe_hmac`)
+# or `ssh-keygen -Y sign -n jamie-roe@v1` and set a tight engagement window.
 version: "1.0"
 mission_id: "jamie-local-lab"
 authorization:
@@ -5,7 +8,7 @@ authorization:
   contact: "lab@localhost"
   window_utc:
     start: "2026-01-01T00:00:00Z"
-    end: "2027-12-31T23:59:59Z"
+    end: "2026-12-31T23:59:59Z"
   legal_basis: "Local isolated sandbox lab testing"
   signature:
     scheme: "hmac-sha256"

@@ -110,7 +110,7 @@ DEFAULT_ROLE_TOOLS: dict[str, frozenset[str]] = {
     "compliance_analyst": frozenset({"blackboard.read"}),
 }
 
-_MUTATING_HTTP_VERBS: frozenset[str] = frozenset({"DELETE", "PUT", "PATCH"})
+_READ_ONLY_HTTP_VERBS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 def classify_cp2_intrusive(hypothesis: Hypothesis, roe: RoEConfig) -> tuple[bool, str]:
@@ -121,10 +121,10 @@ def classify_cp2_intrusive(hypothesis: Hypothesis, roe: RoEConfig) -> tuple[bool
         return True, f"non-lab network_mode={roe.scope.network_mode!r} requires CP-2"
     if hypothesis.oracle_contract.predicate == OraclePredicate.CRASH_SIGNAL:
         return True, "crash_signal predicate is classified intrusive"
+    if hypothesis.http_method.upper() not in _READ_ONLY_HTTP_VERBS:
+        return True, f"non-read-only HTTP verb {hypothesis.http_method} requires CP-2"
     if hypothesis.mutates_state:
         return True, "hypothesis declares state mutation"
-    if hypothesis.http_method in _MUTATING_HTTP_VERBS:
-        return True, f"state-mutating HTTP verb {hypothesis.http_method} requires CP-2"
     return False, "non-intrusive isolated lab hypothesis"
 
 

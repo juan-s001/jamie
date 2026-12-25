@@ -148,7 +148,7 @@ def test_verification_test_and_replay_oracles(tmp_path: Path) -> None:
         probe_fn=lambda inp: PredicateVerdict(predicate_type="canary_row", verified=False, detail=inp),
     )
     assert holds.patch_holds is True
-    assert holds.variants_tested == 5
+    assert holds.variants_tested == 10
 
     fails = r_oracle.verify_fix(
         base_input="sample",
