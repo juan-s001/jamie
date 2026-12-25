@@ -129,26 +129,42 @@ class ReplayOracle:
         base_input: str,
         probe_fn: Callable[[str], PredicateVerdict],
         extra_variant: str | None = None,
+        blackboard: Blackboard | None = None,
+        mission_id: str | None = None,
+        finding_id: str | None = None,
     ) -> ReplayResult:
         variants = deterministic_variants(base_input)
         if extra_variant is not None:
             variants.append(("followup_variant", extra_variant))
 
         verdicts: list[PredicateVerdict] = []
+        result: ReplayResult | None = None
         for label, value in variants:
             verdict = probe_fn(value)
             verdicts.append(verdict)
             if verdict.verified:
-                return ReplayResult(
+                result = ReplayResult(
                     patch_holds=False,
                     variants_tested=len(verdicts),
                     failed_variant=label,
                     verdicts=verdicts,
                 )
+                break
 
-        return ReplayResult(
-            patch_holds=True,
-            variants_tested=len(verdicts),
-            failed_variant=None,
-            verdicts=verdicts,
-        )
+        if result is None:
+            result = ReplayResult(
+                patch_holds=True,
+                variants_tested=len(verdicts),
+                failed_variant=None,
+                verdicts=verdicts,
+            )
+
+        if blackboard is not None and mission_id is not None and finding_id is not None:
+            blackboard.append_event(
+                mission_id=mission_id,
+                actor="oracle.replay",
+                event_type=EventType.ORACLE_PASSED if result.patch_holds else EventType.ORACLE_FAILED,
+                payload={"kind": "replay", **result.model_dump(mode="json")},
+                finding_id=finding_id,
+            )
+        return result

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from jamie.core.blackboard import Blackboard
-from jamie.core.schemas import Candidate, CheckpointAction, FindingState, MissionState
+from jamie.core.schemas import Candidate, CheckpointAction, EventType, FindingState, MissionState
 from jamie.core.state_machine import DeterministicOrchestrator, InvalidTransitionError
 from jamie.core.worktree import (
     PathGuardViolationError,
@@ -50,12 +50,28 @@ def test_full_tier2_finding_lifecycle_and_crash_resume(tmp_path: Path) -> None:
         orch.transition_finding("F-1", FindingState.HYPOTHESIS, guard="P")
         orch.transition_finding("F-1", FindingState.WAITING_HUMAN, guard="P")
         orch.resolve_checkpoint_action("F-1", CheckpointAction.APPROVE, actor="human:juan")
+        bb.append_event(
+            mission_id="m-1",
+            actor="oracle.verification",
+            event_type=EventType.ORACLE_PASSED,
+            payload={"verified": True, "predicate_type": "canary_row"},
+            finding_id="F-1",
+        )
+        orch = DeterministicOrchestrator.resume_from_blackboard(bb, "m-1")
         orch.transition_finding("F-1", FindingState.VERIFIED, guard="O")
         orch.transition_finding("F-1", FindingState.REMEDIATING, guard="P")
         orch.transition_finding("F-1", FindingState.PATCH_CANDIDATE, guard="O", base_commit_sha=base_sha)
         # Exploit replay bypassed patch -> back to REMEDIATING
         orch.transition_finding("F-1", FindingState.REMEDIATING, guard="O", reason="variant bypass")
         orch.transition_finding("F-1", FindingState.PATCH_CANDIDATE, guard="O", base_commit_sha=base_sha)
+        bb.append_event(
+            mission_id="m-1",
+            actor="oracle.replay",
+            event_type=EventType.ORACLE_PASSED,
+            payload={"kind": "replay", "patch_holds": True},
+            finding_id="F-1",
+        )
+        orch = DeterministicOrchestrator.resume_from_blackboard(bb, "m-1")
         orch.transition_finding("F-1", FindingState.REPLAY_BLOCKED, guard="O")
         # Advisory Reviewer gets max 1 rework loop
         orch.transition_finding("F-1", FindingState.REMEDIATING, guard="P", is_reviewer_rework=True)

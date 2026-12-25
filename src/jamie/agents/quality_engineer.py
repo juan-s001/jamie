@@ -35,9 +35,9 @@ class QualityEngineerAgent(BaseSpecialistAgent):
         report = self._oracle.evaluate_files(files, max_complexity=max_complexity)
         self._bb.append_event(
             mission_id=self.mission_id,
-            actor=self.agent_id,
+            actor="oracle.quality",
             event_type=EventType.ORACLE_PASSED if report.passed else EventType.ORACLE_FAILED,
-            payload={"kind": "quality_gate", **report.model_dump(mode="json")},
+            payload={"kind": "quality_gate", "requested_by": self.agent_id, **report.model_dump(mode="json")},
             finding_id=finding_id,
         )
         return report

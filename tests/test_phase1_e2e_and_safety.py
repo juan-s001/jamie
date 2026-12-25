@@ -121,8 +121,12 @@ def test_phase1_closed_loop_end_to_end(tmp_path: Path) -> None:
             canary_ref=rec_canary_handle,
             vault=vault,
         ),
+        blackboard=bb,
+        mission_id=signed_roe.mission_id,
+        finding_id=fid,
     )
     assert replay.patch_holds is True
+    orch = DeterministicOrchestrator.resume_from_blackboard(bb, signed_roe.mission_id)
     orch.transition_finding(fid, FindingState.REPLAY_BLOCKED, guard="replay_blocked")
 
     # 5. Advisory review + Manager summary

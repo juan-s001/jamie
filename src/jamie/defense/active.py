@@ -163,7 +163,7 @@ class ActiveDefenseController:
         self._bb.append_event(
             mission_id=self._mission_id,
             actor="active_defense",
-            event_type=EventType.ORACLE_PASSED,
+            event_type=EventType.ACTIVE_DEFENSE_APPLIED,
             payload={"kind": "active_defense_applied", **exec_rec.model_dump(mode="json")},
         )
         return exec_rec
@@ -192,7 +192,7 @@ class ActiveDefenseController:
                 self._bb.append_event(
                     mission_id=self._mission_id,
                     actor="active_defense.rollback",
-                    event_type=EventType.ORACLE_PASSED,
+                    event_type=EventType.ACTIVE_DEFENSE_ROLLED_BACK,
                     payload={"kind": "active_defense_rolled_back", **updated.model_dump(mode="json")},
                 )
                 rolled.append(updated)

@@ -95,6 +95,44 @@ def compute_entry_hash(
     return hashlib.sha256(f"{prev_hash}{envelope}".encode("utf-8")).hexdigest()
 
 
+class UnauthorizedEventWriterError(PermissionError):
+    """Raised when an actor attempts to append a privileged event type it is not authorized to write."""
+
+
+_HUMAN_ACTOR_PREFIXES: tuple[str, ...] = ("human:", "cli:", "slack:", "github:", "webhook:")
+
+
+def _validate_event_writer(event_type: EventType, actor: str) -> None:
+    """Enforce per-EventType writer authority so arbitrary agents cannot forge oracle/checkpoint/state events."""
+    if not actor or not actor.strip():
+        raise UnauthorizedEventWriterError("Event actor must be non-empty")
+    if event_type in (EventType.ORACLE_PASSED, EventType.ORACLE_FAILED):
+        if not actor.startswith("oracle."):
+            raise UnauthorizedEventWriterError(
+                f"Event {event_type.value} requires an 'oracle.*' writer (got {actor!r})"
+            )
+    elif event_type == EventType.CHECKPOINT_RESOLVED:
+        if actor != "orchestrator.timeout" and not actor.startswith(_HUMAN_ACTOR_PREFIXES):
+            raise UnauthorizedEventWriterError(
+                f"Event CHECKPOINT_RESOLVED requires a human/channel actor or orchestrator.timeout (got {actor!r})"
+            )
+    elif event_type in (EventType.FINDING_STATE_CHANGED, EventType.MISSION_STATE_CHANGED):
+        if actor != "orchestrator":
+            raise UnauthorizedEventWriterError(
+                f"Event {event_type.value} may only be written by 'orchestrator' (got {actor!r})"
+            )
+    elif event_type in (EventType.ACTIVE_DEFENSE_APPLIED, EventType.ACTIVE_DEFENSE_ROLLED_BACK):
+        if not actor.startswith("active_defense"):
+            raise UnauthorizedEventWriterError(
+                f"Event {event_type.value} requires an 'active_defense*' writer (got {actor!r})"
+            )
+    elif event_type == EventType.POLICY_VIOLATION_BLOCKED:
+        if actor != "policy_engine":
+            raise UnauthorizedEventWriterError(
+                f"Event POLICY_VIOLATION_BLOCKED may only be written by 'policy_engine' (got {actor!r})"
+            )
+
+
 class Blackboard:
     """Append-only event-sourced Blackboard backed by SQLite WAL."""
 
@@ -127,7 +165,8 @@ class Blackboard:
         expected_finding_ver: int | None = None,
         ts_utc: str | None = None,
     ) -> EventRecord:
-        """Atomically append a hash-chained event with optional optimistic finding versioning."""
+        """Atomically append a hash-chained event with writer authorization and optimistic finding versioning."""
+        _validate_event_writer(event_type, actor)
         event_id = uuid.uuid4().hex
         ts = ts_utc or utc_now_iso()
         payload_json = canonical_json(payload)

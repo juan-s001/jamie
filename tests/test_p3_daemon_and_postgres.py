@@ -26,7 +26,7 @@ def test_event_driven_daemon_dispatches_and_advances_cursor(tmp_path: Path) -> N
     daemon.subscribe(EventType.MISSION_CREATED, _on_created)
 
     bb.append_event(mission_id="m-daemon", actor="cli", event_type=EventType.MISSION_CREATED, payload={"tier": 2})
-    bb.append_event(mission_id="m-daemon", actor="orch", event_type=EventType.ORACLE_PASSED, payload={"ok": True})
+    bb.append_event(mission_id="m-daemon", actor="oracle.verification", event_type=EventType.ORACLE_PASSED, payload={"ok": True})
 
     stats = asyncio.run(daemon.run(max_cycles=2))
     assert seen == ["1:MISSION_CREATED"]

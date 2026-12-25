@@ -248,6 +248,14 @@ class DeterministicOrchestrator:
         if proj.state == FindingState.AWAITING_APPROVAL and target == FindingState.REMEDIATING and self._tier < 2:
             raise InvalidTransitionError("Tier >= 2 REQUEST_CHANGES route requires tier >= 2")
 
+        if actor != "orchestrator":
+            raise InvalidTransitionError(
+                f"State transitions may only be executed by 'orchestrator' (got {actor!r})"
+            )
+
+        # Enforce real Blackboard proof for security-critical state transitions
+        self._require_transition_proof(finding_id=finding_id, from_state=proj.state, to_state=target)
+
         # Advisory Reviewer cap: max 1 rework loop from REPLAY_BLOCKED
         if proj.state == FindingState.REPLAY_BLOCKED and target == FindingState.REMEDIATING:
             if not is_reviewer_rework:
@@ -311,6 +319,55 @@ class DeterministicOrchestrator:
         proj.version = ev.finding_ver or (proj.version + 1)
         return ev
 
+    def _require_transition_proof(
+        self,
+        *,
+        finding_id: str,
+        from_state: FindingState,
+        to_state: FindingState,
+    ) -> None:
+        """Enforce real Blackboard evidence before allowing VERIFIED, REPLAY_BLOCKED, or CLOSED."""
+        if from_state == FindingState.HYPOTHESIS and to_state == FindingState.VERIFIED:
+            events = self._bb.list_events(mission_id=self._mission_id, finding_id=finding_id)
+            has_oracle_pass = any(
+                ev.event_type == EventType.ORACLE_PASSED
+                and ev.actor.startswith("oracle.")
+                and ev.payload.get("verified") is True
+                for ev in events
+            )
+            if not has_oracle_pass:
+                raise InvalidTransitionError(
+                    f"Cannot transition {finding_id} to VERIFIED without a passing oracle.* ORACLE_PASSED event"
+                )
+
+        elif from_state == FindingState.PATCH_CANDIDATE and to_state == FindingState.REPLAY_BLOCKED:
+            events = self._bb.list_events(mission_id=self._mission_id, finding_id=finding_id)
+            has_replay_pass = any(
+                ev.event_type == EventType.ORACLE_PASSED
+                and ev.actor == "oracle.replay"
+                and ev.payload.get("patch_holds") is True
+                for ev in events
+            )
+            if not has_replay_pass:
+                raise InvalidTransitionError(
+                    f"Cannot transition {finding_id} to REPLAY_BLOCKED without an oracle.replay pass event"
+                )
+
+        elif from_state == FindingState.AWAITING_APPROVAL and to_state == FindingState.CLOSED:
+            events = self._bb.list_events(mission_id=self._mission_id, finding_id=finding_id)
+            human_prefixes = ("human:", "cli:", "slack:", "github:", "webhook:")
+            has_human_approval = any(
+                ev.event_type == EventType.CHECKPOINT_RESOLVED
+                and ev.actor.startswith(human_prefixes)
+                and ev.payload.get("status") == "RESOLVED"
+                and ev.payload.get("action") == "APPROVE"
+                for ev in events
+            )
+            if not has_human_approval:
+                raise InvalidTransitionError(
+                    f"Cannot transition {finding_id} to CLOSED without a human CHECKPOINT_RESOLVED APPROVE event"
+                )
+
     def resolve_checkpoint_action(
         self,
         finding_id: str,
@@ -358,12 +415,27 @@ class DeterministicOrchestrator:
         else:
             raise InvalidTransitionError(f"Finding {finding_id} in state {state} is not awaiting human action")
 
+        cp_ev = self._bb.append_event(
+            mission_id=self._mission_id,
+            actor=actor,
+            event_type=EventType.CHECKPOINT_RESOLVED,
+            payload={
+                "status": "RESOLVED",
+                "action": action.value,
+                "actor": actor,
+                "state": state.value,
+            },
+            finding_id=finding_id,
+            expected_finding_ver=proj.version,
+        )
+        proj.version = cp_ev.finding_ver or (proj.version + 1)
+
         return self.transition_finding(
             finding_id,
             target,
             guard="H",
-            reason=f"human_action:{action.value}",
-            actor=actor,
+            reason=f"human_action:{action.value}:{actor}",
+            actor="orchestrator",
             current_head_sha=current_head_sha,
         )
 

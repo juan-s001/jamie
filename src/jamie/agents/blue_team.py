@@ -33,9 +33,9 @@ class BlueTeamAgent(BaseSpecialistAgent):
         result = self._oracle.evaluate(rule, corpus)
         self._bb.append_event(
             mission_id=self.mission_id,
-            actor=self.agent_id,
+            actor="oracle.detection",
             event_type=EventType.ORACLE_PASSED if result.passed else EventType.ORACLE_FAILED,
-            payload={"kind": "detection_rule", **result.model_dump(mode="json")},
+            payload={"kind": "detection_rule", "requested_by": self.agent_id, **result.model_dump(mode="json")},
             finding_id=finding_id,
         )
         return result
