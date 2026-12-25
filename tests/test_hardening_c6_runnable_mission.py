@@ -105,10 +105,10 @@ def test_jamie_run_executes_deterministic_analysis_and_model_router(
         assert summary["candidates_found"] == 1
         assert summary["iac_findings"] >= 2
         assert "/api/orders" in summary["prioritized_endpoints"]
-        assert summary["llm_calls"] == 1
+        assert summary["llm_calls"] == 3
         assert summary["status"] == "PAUSED_ON_CHECKPOINT"
         assert len(summary["pending_checkpoints"]) == 1
-        assert len(received_prompts) == 1
+        assert len(received_prompts) == 3
 
         with Blackboard(db_path) as bb:
             events = bb.list_events(mission_id=summary["mission_id"])

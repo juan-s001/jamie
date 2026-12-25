@@ -1,9 +1,12 @@
-"""Runnable end-to-end mission runner wiring deterministic analysis, ModelRouter, and human checkpoints."""
+"""Runnable end-to-end mission runner wiring multi-role ModelRouter, Blue Team detection, and human checkpoints."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+from jamie.agents.blue_team import BlueTeamAgent
+from jamie.agents.loader import AgentSpec, load_agent_specs
 from jamie.agents.phase1 import AdvisoryManagerAgent, AdvisoryReviewerAgent, SecurityEngineerAgent
 from jamie.agents.quality_engineer import QualityEngineerAgent
 from jamie.agents.red_team import RedTeamAgent
@@ -13,7 +16,8 @@ from jamie.core.blackboard import Blackboard
 from jamie.core.schemas import CheckpointId, EventType, MissionState, StrictModel
 from jamie.core.state_machine import DeterministicOrchestrator
 from jamie.models.redactor import Redactor, SecretsVault
-from jamie.models.router import ModelRouter, load_models_config
+from jamie.models.router import ModelRouter, ModelsConfig, load_models_config
+from jamie.oracles.detection import DetectionRule, TelemetryEvent
 from jamie.policy.gateway import PolicyEngine
 from jamie.policy.roe import RoEValidationError, load_roe, repo_in_scope, verify_roe_authorization
 
@@ -27,10 +31,65 @@ class MissionRunSummary(StrictModel):
     iac_findings: int
     prioritized_endpoints: list[str]
     quality_passed: bool
+    detection_rules_passed: int = 0
     llm_calls: int
     llm_cost_usd: float
+    models_used_by_role: dict[str, str] = {}
     pending_checkpoints: list[str]
     audit_chain_events: int
+
+
+def _resolve_role_profile(
+    agent_id: str,
+    specs: dict[str, AgentSpec],
+    models_cfg: ModelsConfig,
+    fallback_profile: str,
+) -> str:
+    spec = specs.get(agent_id)
+    if spec is not None and spec.model_profile in models_cfg.profiles:
+        return spec.model_profile
+    if fallback_profile in models_cfg.profiles:
+        return fallback_profile
+    return next(iter(models_cfg.profiles.keys()))
+
+
+def _parse_reviewer_response(raw_text: str) -> tuple[bool, list[str]]:
+    """Parse structured JSON or conservative text review response without blindly concurring."""
+    try:
+        parsed = json.loads(raw_text)
+        if isinstance(parsed, dict) and isinstance(parsed.get("concurs"), bool):
+            comments = parsed.get("comments")
+            comment_list = [str(c) for c in comments] if isinstance(comments, list) else [raw_text[:500]]
+            return bool(parsed["concurs"]), comment_list
+    except json.JSONDecodeError:
+        pass
+    lower = raw_text.lower()
+    disagrees = any(tok in lower for tok in ("disagree", "reject", "do not concur", "concurs: false", "concern"))
+    return (not disagrees), [raw_text[:500] or "No reviewer comment"]
+
+
+def _blue_team_detection_for_cwe(cwe: str) -> tuple[DetectionRule, list[TelemetryEvent]]:
+    """Build a deterministic CWE-specific detection rule and benign+alert validation corpus."""
+    rule = DetectionRule(
+        rule_id=f"DET-{cwe}",
+        title=f"Detect anomalous {cwe} pattern",
+        match_fields={"cwe_signal": cwe, "blocked": "true"},
+    )
+    corpus = [
+        TelemetryEvent(
+            event_id=f"alert-{cwe}",
+            source="app_telemetry",
+            fields={"cwe_signal": cwe, "blocked": "true"},
+            expected_alert=True,
+        ),
+        TelemetryEvent(
+            event_id=f"benign-{cwe}",
+            source="app_telemetry",
+            fields={"cwe_signal": "none", "blocked": "false"},
+            expected_alert=False,
+        ),
+    ]
+    return rule, corpus
 
 
 def run_mission(
@@ -39,11 +98,12 @@ def run_mission(
     db_path: Path,
     target_repo: Path | None = None,
     models_path: Path | None = None,
+    configs_dir: Path | None = None,
     llm_profile: str = "fast_structured",
     dry_run: bool = False,
     hmac_key: str | None = None,
 ) -> MissionRunSummary:
-    """Execute a Jamie mission against `target_repo` with fail-closed RoE verification."""
+    """Execute a Jamie mission with fail-closed RoE checks, multi-role ModelRouter, and Blue Team detection."""
     roe = load_roe(roe_path)
     resolved_target = target_repo
     if resolved_target is None:
@@ -53,13 +113,19 @@ def run_mission(
             resolved_target = Path(".")
 
     if not dry_run:
-        # Fail closed: require valid signature AND active UTC window on every live run
         verify_roe_authorization(roe, hmac_key=hmac_key)
         base_dirs = [roe_path.resolve().parent, roe_path.resolve().parent.parent]
         if not repo_in_scope(resolved_target, roe, base_dirs=base_dirs):
             raise RoEValidationError(
                 f"Target repository {resolved_target} is outside authorized roe.scope.repos ({roe.scope.repos})"
             )
+
+    default_configs = configs_dir or (Path(__file__).resolve().parents[3] / "configs")
+    agent_specs: dict[str, AgentSpec] = (
+        load_agent_specs(default_configs, enabled_optional=roe.autonomy.optional_agents)
+        if (default_configs / "core").is_dir()
+        else {}
+    )
 
     bb = Blackboard(db_path)
     try:
@@ -97,9 +163,23 @@ def run_mission(
         qe = QualityEngineerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)
         quality_ok = qe.run_quality_gates(files=py_files).passed if py_files else True
 
-        # 2. Optional LLM-assisted remediation spec + advisory review via ModelRouter (strictly redacted & budgeted)
+        # 2. Blue Team Detection-as-Code validation stage for discovered CWEs
+        blue = BlueTeamAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)
+        detection_passed = 0
+        seen_cwes: set[str] = set()
+        for cand in candidates:
+            if cand.cwe in seen_cwes:
+                continue
+            seen_cwes.add(cand.cwe)
+            rule, corpus = _blue_team_detection_for_cwe(cand.cwe)
+            det_res = blue.validate_detection_rule(rule=rule, corpus=corpus, finding_id=cand.finding_id)
+            if det_res.passed:
+                detection_passed += 1
+
+        # 3. Per-role multi-model LLM triage, real advisory review, and executive brief
         llm_calls = 0
         llm_cost = 0.0
+        models_used: dict[str, str] = {}
         if models_path is not None and not dry_run and candidates:
             models_cfg = load_models_config(models_path)
             router = ModelRouter(
@@ -110,11 +190,15 @@ def run_mission(
                 blackboard=bb,
             )
             reviewer = AdvisoryReviewerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)
+            sec_profile = _resolve_role_profile("security_engineer", agent_specs, models_cfg, llm_profile)
+            rev_profile = _resolve_role_profile("reviewer_engineer", agent_specs, models_cfg, llm_profile)
+            mgr_profile = _resolve_role_profile("manager", agent_specs, models_cfg, llm_profile)
+
             for cand in candidates:
                 if llm_cost >= roe.budgets.max_cost_usd_mission and roe.budgets.max_cost_usd_mission > 0:
                     break
-                res = router.complete_sync(
-                    profile_name=llm_profile,
+                sec_res = router.complete_sync(
+                    profile_name=sec_profile,
                     system_prompt="You are Jamie's Security Engineer. Provide a concise remediation recommendation.",
                     user_prompt=(
                         f"Finding {cand.finding_id} ({cand.cwe}) at {cand.file_path}:{cand.line_number}: "
@@ -124,25 +208,50 @@ def run_mission(
                     finding_id=cand.finding_id,
                 )
                 llm_calls += 1
-                llm_cost += res.cost_usd
+                llm_cost += sec_res.cost_usd
+                models_used["security_engineer"] = sec_res.model
                 bb.append_event(
                     mission_id=roe.mission_id,
                     actor="security_engineer",
                     event_type=EventType.REMEDIATION_SPEC_CREATED,
                     payload={
                         "finding_id": cand.finding_id,
-                        "model": res.model,
-                        "recommendation": res.content[:2000],
+                        "model": sec_res.model,
+                        "recommendation": sec_res.content[:2000],
                     },
                     finding_id=cand.finding_id,
                 )
-                reviewer.submit_review(
-                    finding_id=cand.finding_id,
-                    concurs=True,
-                    comments=[f"LLM-assisted spec drafted via {res.model} (advisory only)"],
-                )
 
-        # 3. Raise human checkpoints for discovered candidates; pause or complete cleanly
+                rev_res = router.complete_sync(
+                    profile_name=rev_profile,
+                    system_prompt=(
+                        'You are Jamie\'s independent Advisory Reviewer. Respond with JSON: '
+                        '{"concurs": true|false, "comments": ["..."]}.'
+                    ),
+                    user_prompt=(
+                        f"Review remediation for {cand.finding_id} ({cand.cwe}): {sec_res.content[:1000]}"
+                    ),
+                    actor="reviewer_engineer",
+                    finding_id=cand.finding_id,
+                )
+                llm_calls += 1
+                llm_cost += rev_res.cost_usd
+                models_used["reviewer_engineer"] = rev_res.model
+                concurs, comments = _parse_reviewer_response(rev_res.content)
+                reviewer.submit_review(finding_id=cand.finding_id, concurs=concurs, comments=comments)
+
+            if llm_cost < roe.budgets.max_cost_usd_mission or roe.budgets.max_cost_usd_mission == 0:
+                mgr_res = router.complete_sync(
+                    profile_name=mgr_profile,
+                    system_prompt="You are Jamie's Advisory Manager. Summarize the mission status in 2 sentences.",
+                    user_prompt=f"Mission {roe.mission_id}: {len(candidates)} candidate(s), {iac_count} IaC finding(s).",
+                    actor="manager",
+                )
+                llm_calls += 1
+                llm_cost += mgr_res.cost_usd
+                models_used["manager"] = mgr_res.model
+
+        # 4. Raise human checkpoints for discovered candidates; pause or complete cleanly
         pending_cp_ids: list[str] = []
         if candidates and not dry_run:
             for cand in candidates:
@@ -162,7 +271,6 @@ def run_mission(
             orch.transition_mission(MissionState.COMPLETED, reason="dry_run_or_no_candidates")
             final_status = MissionState.COMPLETED.value
 
-        # Advisory manager executive check (read-only)
         AdvisoryManagerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy).summarize_mission()
         verified_events = bb.verify_chain()
 
@@ -175,8 +283,10 @@ def run_mission(
             iac_findings=iac_count,
             prioritized_endpoints=prioritized,
             quality_passed=quality_ok,
+            detection_rules_passed=detection_passed,
             llm_calls=llm_calls,
             llm_cost_usd=round(llm_cost, 6),
+            models_used_by_role=models_used,
             pending_checkpoints=pending_cp_ids,
             audit_chain_events=verified_events,
         )
