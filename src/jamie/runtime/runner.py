@@ -15,7 +15,7 @@ from jamie.core.state_machine import DeterministicOrchestrator
 from jamie.models.redactor import Redactor, SecretsVault
 from jamie.models.router import ModelRouter, load_models_config
 from jamie.policy.gateway import PolicyEngine
-from jamie.policy.roe import load_roe, verify_roe_authorization
+from jamie.policy.roe import RoEValidationError, load_roe, repo_in_scope, verify_roe_authorization
 
 
 class MissionRunSummary(StrictModel):
@@ -43,17 +43,23 @@ def run_mission(
     dry_run: bool = False,
     hmac_key: str | None = None,
 ) -> MissionRunSummary:
-    """Execute a Jamie mission against `target_repo` with deterministic analysis and optional LLM assistance."""
+    """Execute a Jamie mission against `target_repo` with fail-closed RoE verification."""
     roe = load_roe(roe_path)
-    if not dry_run and (hmac_key is not None or bool(roe.authorization.signature.value)):
-        verify_roe_authorization(roe, hmac_key=hmac_key)
-
     resolved_target = target_repo
     if resolved_target is None:
         if roe.scope.repos:
             resolved_target = Path(roe.scope.repos[0])
         else:
             resolved_target = Path(".")
+
+    if not dry_run:
+        # Fail closed: require valid signature AND active UTC window on every live run
+        verify_roe_authorization(roe, hmac_key=hmac_key)
+        base_dirs = [roe_path.resolve().parent, roe_path.resolve().parent.parent]
+        if not repo_in_scope(resolved_target, roe, base_dirs=base_dirs):
+            raise RoEValidationError(
+                f"Target repository {resolved_target} is outside authorized roe.scope.repos ({roe.scope.repos})"
+            )
 
     bb = Blackboard(db_path)
     try:

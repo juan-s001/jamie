@@ -243,3 +243,28 @@ def url_in_scope(url: str, roe: RoEConfig) -> bool:
         if parsed.scheme == ap.scheme and norm_host == allowed_host and port == allowed_port:
             return True
     return False
+
+
+def repo_in_scope(
+    target_repo: Path,
+    roe: RoEConfig,
+    *,
+    base_dirs: list[Path] | None = None,
+) -> bool:
+    """Fail-closed check that `target_repo` is equal to or inside an authorized `roe.scope.repos` entry."""
+    if not roe.scope.repos:
+        return False
+    resolved_target = target_repo.resolve()
+    search_bases = list(base_dirs or []) + [Path.cwd()]
+    for raw_entry in roe.scope.repos:
+        entry_path = Path(raw_entry)
+        candidates = (
+            [entry_path.resolve()]
+            if entry_path.is_absolute()
+            else [(base / entry_path).resolve() for base in search_bases]
+        )
+        for allowed_root in candidates:
+            if resolved_target == allowed_root or resolved_target.is_relative_to(allowed_root):
+                return True
+    return False
+

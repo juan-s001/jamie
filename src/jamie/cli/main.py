@@ -129,6 +129,26 @@ def _cmd_report(args: argparse.Namespace) -> int:
         bb.close()
 
 
+def _cmd_roe_sign(args: argparse.Namespace) -> int:
+    import os
+
+    import yaml
+
+    from jamie.policy.roe import sign_roe_hmac
+
+    secret = os.environ.get(args.hmac_key_env, "")
+    if not secret:
+        raise ValueError(f"Environment variable {args.hmac_key_env!r} is empty or unset")
+    roe = load_roe(Path(args.roe))
+    raw = roe.model_dump(mode="json")
+    raw["authorization"]["signature"]["scheme"] = "hmac-sha256"
+    raw["authorization"]["signature"]["value"] = sign_roe_hmac(raw, secret)
+    out_path = Path(args.out)
+    out_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    print(json.dumps({"signed_roe": str(out_path), "mission_id": roe.mission_id}, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="jamie", description="Jamie Active Defense & Hardening Swarm CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -182,6 +202,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--format", default="markdown", choices=["markdown", "json", "sarif"])
     p_rep.add_argument("--output", type=str, default=None)
     p_rep.set_defaults(func=_cmd_report)
+
+    p_roe = sub.add_parser("roe", help="Rules of Engagement signing utilities")
+    roe_sub = p_roe.add_subparsers(dest="roe_cmd", required=True)
+    p_roe_sign = roe_sub.add_parser("sign", help="Sign a roe.yaml file with HMAC-SHA256")
+    p_roe_sign.add_argument("--roe", required=True, type=str)
+    p_roe_sign.add_argument("--out", required=True, type=str)
+    p_roe_sign.add_argument("--hmac-key-env", required=True, type=str)
+    p_roe_sign.set_defaults(func=_cmd_roe_sign)
 
     return parser
 

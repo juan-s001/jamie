@@ -20,6 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 def test_jamie_run_executes_deterministic_analysis_and_model_router(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     target = tmp_path / "sample_service"
     target.mkdir()
@@ -72,19 +73,31 @@ def test_jamie_run_executes_deterministic_analysis_and_model_router(
         encoding="utf-8",
     )
 
+    import yaml
+    from jamie.policy.roe import load_roe, sign_roe_hmac
+
+    roe_raw = load_roe(REPO_ROOT / "configs" / "roe.lab.yaml").model_dump(mode="json")
+    roe_raw["scope"]["repos"] = [str(target)]
+    roe_raw["authorization"]["signature"]["value"] = sign_roe_hmac(roe_raw, "c6-test-secret")
+    signed_roe_path = tmp_path / "roe.signed.yaml"
+    signed_roe_path.write_text(yaml.safe_dump(roe_raw, sort_keys=False), encoding="utf-8")
+
     db_path = tmp_path / "run.db"
+    monkeypatch.setenv("JAMIE_C6_HMAC_KEY", "c6-test-secret")
     try:
         rc = cli_main(
             [
                 "run",
                 "--roe",
-                str(REPO_ROOT / "configs" / "roe.lab.yaml"),
+                str(signed_roe_path),
                 "--target",
                 str(target),
                 "--db",
                 str(db_path),
                 "--models",
                 str(models_yaml),
+                "--hmac-key-env",
+                "JAMIE_C6_HMAC_KEY",
             ]
         )
         assert rc == 0
