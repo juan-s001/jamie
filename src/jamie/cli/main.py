@@ -40,23 +40,22 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    roe = load_roe(Path(args.roe))
-    bb = Blackboard(Path(args.db))
-    try:
-        bb.append_event(
-            mission_id=roe.mission_id,
-            actor="cli.run",
-            event_type=EventType.MISSION_CREATED,
-            payload={
-                "mission_id": roe.mission_id,
-                "tier": roe.autonomy.tier,
-                "dry_run": bool(args.dry_run),
-            },
-        )
-        print(json.dumps({"mission_id": roe.mission_id, "tier": roe.autonomy.tier, "status": "INITIALIZED"}))
-        return 0
-    finally:
-        bb.close()
+    import os
+
+    from jamie.runtime.runner import run_mission
+
+    hmac_key = os.environ.get(args.hmac_key_env) if args.hmac_key_env else None
+    summary = run_mission(
+        roe_path=Path(args.roe),
+        db_path=Path(args.db),
+        target_repo=Path(args.target) if args.target else None,
+        models_path=Path(args.models) if args.models else None,
+        llm_profile=args.profile,
+        dry_run=bool(args.dry_run),
+        hmac_key=hmac_key,
+    )
+    print(json.dumps(summary.model_dump(mode="json"), indent=2))
+    return 0
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
@@ -138,10 +137,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--models", type=str, default=None, help="Path to models.yaml")
     p_doc.set_defaults(func=_cmd_doctor)
 
-    p_run = sub.add_parser("run", help="Initialize and run a mission from roe.yaml")
+    p_run = sub.add_parser("run", help="Run a mission against a target repo from roe.yaml")
     p_run.add_argument("--roe", required=True, type=str, help="Path to roe.yaml")
     p_run.add_argument("--db", required=True, type=str, help="Path to Blackboard SQLite DB")
-    p_run.add_argument("--dry-run", action="store_true", help="Validate and initialize without active execution")
+    p_run.add_argument("--target", type=str, default=None, help="Target repository path (defaults to roe.scope.repos[0])")
+    p_run.add_argument("--models", type=str, default=None, help="Optional models.yaml for LLM-assisted triage/specs")
+    p_run.add_argument("--profile", type=str, default="fast_structured", help="Model profile name in models.yaml")
+    p_run.add_argument("--hmac-key-env", type=str, default=None, help="Env var holding HMAC key for roe.yaml verification")
+    p_run.add_argument("--dry-run", action="store_true", help="Run deterministic checks without LLM calls or checkpoints")
     p_run.set_defaults(func=_cmd_run)
 
     p_status = sub.add_parser("status", help="Show mission event summary")

@@ -135,9 +135,11 @@ pytest -v
 
 ## CLI Commands
 
+`jamie run` runs deterministic analysis (AST route/authz inventory, IaC policy checks, Attack-Surface Graph prioritization, AST quality gates, hash-chained audit logging, and human checkpoints) out of the box with zero external API keys. Pass `--models ./configs/models.example.yaml` to enable LLM-assisted remediation specs and advisory review through `ModelRouter` (with automatic secret and canary redaction).
+
 ```bash
 jamie doctor [--models ./configs/models.example.yaml]
-jamie run --roe ./configs/roe.lab.yaml --db ./jamie.db [--dry-run]
+jamie run --roe ./configs/roe.lab.yaml --target ./path/to/repo --db ./jamie.db [--models ./configs/models.example.yaml] [--dry-run]
 jamie status --db ./jamie.db --mission jamie-local-lab
 jamie checkpoints list --db ./jamie.db --mission jamie-local-lab [--pending]
 jamie checkpoints resolve --db ./jamie.db --mission jamie-local-lab --id <cp_id> --action APPROVE --actor human:you
