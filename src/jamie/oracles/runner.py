@@ -40,11 +40,13 @@ class VerificationOracle:
         blackboard: Blackboard,
         artifacts: ArtifactStore,
         redactor: Redactor | None = None,
+        oracle_secret: bytes | None = None,
     ) -> None:
         self._mission_id = mission_id
         self._bb = blackboard
         self._artifacts = artifacts
         self._redactor = redactor or Redactor()
+        self._oracle_secret = oracle_secret
 
     def record_verdict(
         self,
@@ -54,16 +56,33 @@ class VerificationOracle:
         raw_evidence: str,
         expected_finding_ver: int | None = None,
     ) -> PredicateVerdict:
+        from jamie.core.blackboard import compute_oracle_mac
+
         scrubbed = self._redactor.scrub_canaries(raw_evidence)
         evidence_hash = self._artifacts.put_bytes(scrubbed.encode("utf-8"))
         updated = verdict.model_copy(update={"evidence_hash": evidence_hash})
+        ev_type = EventType.ORACLE_PASSED if updated.verified else EventType.ORACLE_FAILED
+        payload = updated.model_dump(mode="json")
+        mac = (
+            compute_oracle_mac(
+                self._oracle_secret,
+                mission_id=self._mission_id,
+                finding_id=finding_id,
+                actor="oracle.verification",
+                event_type=ev_type,
+                payload=payload,
+            )
+            if self._oracle_secret is not None
+            else None
+        )
         self._bb.append_event(
             mission_id=self._mission_id,
-            event_type=EventType.ORACLE_PASSED if updated.verified else EventType.ORACLE_FAILED,
+            event_type=ev_type,
             actor="oracle.verification",
-            payload=updated.model_dump(mode="json"),
+            payload=payload,
             finding_id=finding_id,
             expected_finding_ver=expected_finding_ver,
+            writer_mac=mac,
         )
         return updated
 

@@ -19,15 +19,20 @@ class CheckpointError(ValueError):
 
 
 def validate_human_actor(actor: str) -> str:
-    """Strict allowlist check: actor must use an authenticated human/channel prefix with non-empty identity."""
+    """Strict allowlist check: actor must use an authenticated human/channel prefix and never match an agent role."""
+    from jamie.core.blackboard import RESERVED_AGENT_IDENTITIES
+
     if not actor or not any(actor.startswith(p) for p in ALLOWED_HUMAN_ACTOR_PREFIXES):
         raise CheckpointError(
             f"Checkpoints require an authenticated human/channel actor "
             f"({', '.join(ALLOWED_HUMAN_ACTOR_PREFIXES)}<id>), got {actor!r}"
         )
     _, _, identity = actor.partition(":")
-    if not identity.strip():
+    ident = identity.strip()
+    if not ident:
         raise CheckpointError(f"Human actor identity after prefix cannot be empty (got {actor!r})")
+    if ident.lower() in RESERVED_AGENT_IDENTITIES:
+        raise CheckpointError(f"Human actor identity {ident!r} cannot impersonate a reserved agent role")
     return actor
 
 
@@ -50,9 +55,16 @@ class CheckpointRecord(StrictModel):
 class CheckpointManager:
     """Manages CP-1 through CP-6 human checkpoints on the Blackboard (fail-closed on timeout)."""
 
-    def __init__(self, blackboard: Blackboard, *, mission_id: str) -> None:
+    def __init__(
+        self,
+        blackboard: Blackboard,
+        *,
+        mission_id: str,
+        require_signed_approvals: bool = False,
+    ) -> None:
         self._bb = blackboard
         self._mission_id = mission_id
+        self._require_signed_approvals = require_signed_approvals
 
     @property
     def blackboard(self) -> Blackboard:
@@ -141,8 +153,13 @@ class CheckpointManager:
         actor: str,
         note: str | None = None,
         nonce: str | None = None,
+        signed_verified: bool = False,
         now_utc: datetime | None = None,
     ) -> CheckpointRecord:
+        if self._require_signed_approvals and not signed_verified:
+            raise CheckpointError(
+                "This CheckpointManager requires HMAC-signed approvals via MultiChannelApprovalRouter"
+            )
         rec = self.get_checkpoint(checkpoint_id)
         if rec.status != "PENDING":
             raise CheckpointError(f"Checkpoint {checkpoint_id!r} is already {rec.status}")

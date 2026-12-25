@@ -326,18 +326,20 @@ class DeterministicOrchestrator:
         from_state: FindingState,
         to_state: FindingState,
     ) -> None:
-        """Enforce real Blackboard evidence before allowing VERIFIED, REPLAY_BLOCKED, or CLOSED."""
+        """Enforce real Blackboard evidence from canonical oracles or verified human actors."""
+        from jamie.core.blackboard import CANONICAL_ORACLE_ACTORS, is_valid_human_actor
+
         if from_state == FindingState.HYPOTHESIS and to_state == FindingState.VERIFIED:
             events = self._bb.list_events(mission_id=self._mission_id, finding_id=finding_id)
             has_oracle_pass = any(
                 ev.event_type == EventType.ORACLE_PASSED
-                and ev.actor.startswith("oracle.")
+                and ev.actor in CANONICAL_ORACLE_ACTORS
                 and ev.payload.get("verified") is True
                 for ev in events
             )
             if not has_oracle_pass:
                 raise InvalidTransitionError(
-                    f"Cannot transition {finding_id} to VERIFIED without a passing oracle.* ORACLE_PASSED event"
+                    f"Cannot transition {finding_id} to VERIFIED without a passing canonical oracle ORACLE_PASSED event"
                 )
 
         elif from_state == FindingState.PATCH_CANDIDATE and to_state == FindingState.REPLAY_BLOCKED:
@@ -355,17 +357,16 @@ class DeterministicOrchestrator:
 
         elif from_state == FindingState.AWAITING_APPROVAL and to_state == FindingState.CLOSED:
             events = self._bb.list_events(mission_id=self._mission_id, finding_id=finding_id)
-            human_prefixes = ("human:", "cli:", "slack:", "github:", "webhook:")
             has_human_approval = any(
                 ev.event_type == EventType.CHECKPOINT_RESOLVED
-                and ev.actor.startswith(human_prefixes)
+                and is_valid_human_actor(ev.actor)
                 and ev.payload.get("status") == "RESOLVED"
                 and ev.payload.get("action") == "APPROVE"
                 for ev in events
             )
             if not has_human_approval:
                 raise InvalidTransitionError(
-                    f"Cannot transition {finding_id} to CLOSED without a human CHECKPOINT_RESOLVED APPROVE event"
+                    f"Cannot transition {finding_id} to CLOSED without a verified human CHECKPOINT_RESOLVED APPROVE event"
                 )
 
     def resolve_checkpoint_action(

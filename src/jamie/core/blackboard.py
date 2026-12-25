@@ -101,20 +101,110 @@ class UnauthorizedEventWriterError(PermissionError):
 
 _HUMAN_ACTOR_PREFIXES: tuple[str, ...] = ("human:", "cli:", "slack:", "github:", "webhook:")
 
+CANONICAL_ORACLE_ACTORS: frozenset[str] = frozenset(
+    {
+        "oracle.verification",
+        "oracle.replay",
+        "oracle.detection",
+        "oracle.quality",
+        "oracle.iac",
+    }
+)
 
-def _validate_event_writer(event_type: EventType, actor: str) -> None:
-    """Enforce per-EventType writer authority so arbitrary agents cannot forge oracle/checkpoint/state events."""
+RESERVED_AGENT_IDENTITIES: frozenset[str] = frozenset(
+    {
+        "security_engineer",
+        "security_systems_engineer",
+        "red_team",
+        "pen_tester",
+        "blue_team",
+        "swe_agent",
+        "test_engineer",
+        "quality_engineer",
+        "reviewer_engineer",
+        "manager",
+        "orchestrator",
+        "supply_chain_engineer",
+        "forensics_analyst",
+        "compliance_analyst",
+        "policy_engine",
+        "active_defense",
+    }
+)
+
+
+def is_valid_human_actor(actor: str) -> bool:
+    """Verify actor uses an allowed human/channel prefix and does not impersonate an agent role."""
+    if not actor or not actor.startswith(_HUMAN_ACTOR_PREFIXES):
+        return False
+    _, _, identity = actor.partition(":")
+    ident = identity.strip().lower()
+    if not ident or ident in RESERVED_AGENT_IDENTITIES:
+        return False
+    return True
+
+
+def compute_oracle_mac(
+    oracle_secret: bytes,
+    *,
+    mission_id: str,
+    finding_id: str | None,
+    actor: str,
+    event_type: EventType,
+    payload: dict[str, Any],
+) -> str:
+    """Compute HMAC-SHA256 authenticating an in-process oracle event."""
+    import hmac
+
+    envelope = canonical_json(
+        {
+            "mission_id": mission_id,
+            "finding_id": finding_id,
+            "actor": actor,
+            "event_type": event_type.value,
+            "payload": payload,
+        }
+    ).encode("utf-8")
+    return hmac.new(oracle_secret, envelope, hashlib.sha256).hexdigest()
+
+
+def _validate_event_writer(
+    event_type: EventType,
+    actor: str,
+    *,
+    oracle_secret: bytes | None = None,
+    writer_mac: str | None = None,
+    mission_id: str = "",
+    finding_id: str | None = None,
+    payload: dict[str, Any] | None = None,
+) -> None:
+    """Enforce per-EventType writer authority and optional HMAC oracle authentication."""
+    import hmac
+
     if not actor or not actor.strip():
         raise UnauthorizedEventWriterError("Event actor must be non-empty")
     if event_type in (EventType.ORACLE_PASSED, EventType.ORACLE_FAILED):
-        if not actor.startswith("oracle."):
+        if actor not in CANONICAL_ORACLE_ACTORS:
             raise UnauthorizedEventWriterError(
-                f"Event {event_type.value} requires an 'oracle.*' writer (got {actor!r})"
+                f"Event {event_type.value} requires a canonical oracle writer {sorted(CANONICAL_ORACLE_ACTORS)} (got {actor!r})"
             )
+        if oracle_secret is not None:
+            expected = compute_oracle_mac(
+                oracle_secret,
+                mission_id=mission_id,
+                finding_id=finding_id,
+                actor=actor,
+                event_type=event_type,
+                payload=payload or {},
+            )
+            if not writer_mac or not hmac.compare_digest(writer_mac, expected):
+                raise UnauthorizedEventWriterError(
+                    f"Event {event_type.value} from {actor!r} failed oracle HMAC writer authentication"
+                )
     elif event_type == EventType.CHECKPOINT_RESOLVED:
-        if actor != "orchestrator.timeout" and not actor.startswith(_HUMAN_ACTOR_PREFIXES):
+        if actor != "orchestrator.timeout" and not is_valid_human_actor(actor):
             raise UnauthorizedEventWriterError(
-                f"Event CHECKPOINT_RESOLVED requires a human/channel actor or orchestrator.timeout (got {actor!r})"
+                f"Event CHECKPOINT_RESOLVED requires a valid human/channel actor or orchestrator.timeout (got {actor!r})"
             )
     elif event_type in (EventType.FINDING_STATE_CHANGED, EventType.MISSION_STATE_CHANGED):
         if actor != "orchestrator":
@@ -136,8 +226,9 @@ def _validate_event_writer(event_type: EventType, actor: str) -> None:
 class Blackboard:
     """Append-only event-sourced Blackboard backed by SQLite WAL."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, oracle_secret: bytes | None = None) -> None:
         self._db_path = db_path
+        self._oracle_secret = oracle_secret
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(db_path), isolation_level=None)
         self._conn.row_factory = sqlite3.Row
@@ -164,9 +255,18 @@ class Blackboard:
         finding_id: str | None = None,
         expected_finding_ver: int | None = None,
         ts_utc: str | None = None,
+        writer_mac: str | None = None,
     ) -> EventRecord:
         """Atomically append a hash-chained event with writer authorization and optimistic finding versioning."""
-        _validate_event_writer(event_type, actor)
+        _validate_event_writer(
+            event_type,
+            actor,
+            oracle_secret=self._oracle_secret,
+            writer_mac=writer_mac,
+            mission_id=mission_id,
+            finding_id=finding_id,
+            payload=payload,
+        )
         event_id = uuid.uuid4().hex
         ts = ts_utc or utc_now_iso()
         payload_json = canonical_json(payload)

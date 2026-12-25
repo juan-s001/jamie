@@ -65,4 +65,5 @@ class MultiChannelApprovalRouter:
             actor=f"{token.channel}:{token.actor}",
             note=token.note,
             nonce=token.nonce,
+            signed_verified=True,
         )
