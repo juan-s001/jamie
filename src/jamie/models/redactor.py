@@ -29,6 +29,13 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("STRIPE_KEY", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b")),
     ("SLACK_TOKEN", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
     ("GOOGLE_API_KEY", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("SENDGRID_KEY", re.compile(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{20,}\b")),
+    (
+        "AZURE_CONN_STR",
+        re.compile(
+            r"""(?i)\b(?:DefaultEndpointsProtocol=[^;\s]+;)?(?:Endpoint=[^;\s]+;)?(?:AccountName=[^;\s]+;)?(?:SharedAccessKeyName=[^;\s]+;)?(?:AccountKey|SharedAccessKey)=[A-Za-z0-9+/=]{20,}(?:;[^\s'"]*)?"""
+        ),
+    ),
     ("NPM_TOKEN", re.compile(r"\bnpm_[A-Za-z0-9]{20,}\b")),
     ("OPENAI_KEY", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
     ("JWT_TOKEN", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
@@ -38,8 +45,18 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "GENERIC_SECRET",
         re.compile(
-            r"""(?i)\b(?:password|passwd|pwd|secret|api_key|apikey|access_token|auth_token)\s*[:=]\s*['"]?[^\s'",;]{6,}['"]?"""
+            r"""(?i)\b(?:password|passwd|pwd|secret|api_key|apikey|api_token|access_token|auth_token)\s*[:=]\s*['"]?[^\s'",;]{6,}['"]?"""
         ),
+    ),
+    (
+        "PRIVATE_IP",
+        re.compile(
+            r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b"
+        ),
+    ),
+    (
+        "INTERNAL_HOST",
+        re.compile(r"(?i)\b[a-z0-9][a-z0-9.-]*\.(?:internal|local|corp|lan|intranet)\b"),
     ),
 )
 
