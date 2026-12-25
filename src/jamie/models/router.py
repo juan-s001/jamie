@@ -120,11 +120,12 @@ class ModelRouter:
         *,
         mission_id: str = "local",
         redactor: Redactor | None = None,
+        vault: Any | None = None,
         blackboard: Blackboard | None = None,
     ) -> None:
         self._config = config
         self._mission_id = mission_id
-        self._redactor = redactor or Redactor()
+        self._redactor = redactor or Redactor(vault=vault)
         self._bb = blackboard
         self._opener = urllib.request.build_opener(_NoRedirectHandler())
 

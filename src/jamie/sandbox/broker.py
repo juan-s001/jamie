@@ -146,7 +146,7 @@ class SandboxBroker:
     ) -> None:
         self._limits = default_limits or SandboxLimits()
         self._vault = vault
-        self._redactor = redactor or Redactor()
+        self._redactor = redactor or Redactor(vault=vault)
 
     @staticmethod
     def is_docker_available() -> bool:

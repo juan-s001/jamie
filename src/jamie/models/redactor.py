@@ -1,4 +1,4 @@
-"""Irreversible secret redaction, oracle canary scrubbing, and per-mission SecretsVault (§6.2)."""
+"""Irreversible secret redaction, live-vault oracle canary scrubbing, and per-mission SecretsVault (§6.2)."""
 
 from __future__ import annotations
 
@@ -6,35 +6,88 @@ import hashlib
 import hmac
 import re
 import secrets
+from typing import Any
+from urllib.parse import urlparse
 
 from jamie.core.blackboard import Blackboard
 from jamie.core.schemas import EventType
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "PEM_BLOCK",
+        re.compile(
+            r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]+?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"
+        ),
+    ),
     ("AWS_KEY", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    (
+        "AWS_SECRET",
+        re.compile(r"""(?i)\b(?:aws_secret_access_key|aws_secret_key)\s*[:=]\s*['"]?[A-Za-z0-9/+=]{40}['"]?"""),
+    ),
+    ("GITHUB_FINE_PAT", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
     ("GITHUB_TOKEN", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b")),
+    ("STRIPE_KEY", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b")),
+    ("SLACK_TOKEN", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("GOOGLE_API_KEY", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("NPM_TOKEN", re.compile(r"\bnpm_[A-Za-z0-9]{20,}\b")),
     ("OPENAI_KEY", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
-    ("PEM_BLOCK", re.compile(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]+?-----END [A-Z ]+ PRIVATE KEY-----")),
+    ("JWT_TOKEN", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
+    ("URL_CREDENTIALS", re.compile(r"""\b[a-z][a-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@[^\s'"]+""")),
+    ("BASIC_AUTH", re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]{12,}\b")),
     ("BEARER_TOKEN", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{16,}\b")),
+    (
+        "GENERIC_SECRET",
+        re.compile(
+            r"""(?i)\b(?:password|passwd|pwd|secret|api_key|apikey|access_token|auth_token)\s*[:=]\s*['"]?[^\s'",;]{6,}['"]?"""
+        ),
+    ),
 )
+
+_LOCAL_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 class Redactor:
-    """Irreversible secret/hostname redactor + ground-truth canary scrubber (§6.2)."""
+    """Irreversible secret/hostname redactor + live-vault ground-truth canary scrubber (§6.2)."""
 
     def __init__(
         self,
         *,
         internal_hosts: list[str] | None = None,
         canary_values: list[str] | None = None,
+        vault: SecretsVault | None = None,
     ) -> None:
         self._internal_hosts = [h for h in (internal_hosts or []) if h]
         self._canary_values = [c for c in (canary_values or []) if c]
+        self._vault = vault
+
+    @classmethod
+    def from_context(
+        cls,
+        *,
+        vault: SecretsVault | None = None,
+        scope_urls: list[str] | None = None,
+        extra_hosts: list[str] | None = None,
+    ) -> Redactor:
+        """Build a Redactor automatically wired to a live SecretsVault and RoE internal hosts."""
+        hosts: list[str] = list(extra_hosts or [])
+        for u in scope_urls or []:
+            h = urlparse(u).hostname
+            if h and h.lower() not in _LOCAL_HOSTS and h not in hosts:
+                hosts.append(h)
+        return cls(internal_hosts=hosts, vault=vault)
+
+    def _active_canaries(self) -> list[str]:
+        vals = list(self._canary_values)
+        if self._vault is not None:
+            for secret_val in self._vault.all_secret_values():
+                if secret_val and secret_val not in vals:
+                    vals.append(secret_val)
+        return vals
 
     def scrub_canaries(self, text: str) -> str:
         """Scrub ground-truth oracle canaries before any evidence enters an LLM context (even local)."""
         out = text
-        for canary in self._canary_values:
+        for canary in self._active_canaries():
             if canary in out:
                 out = out.replace(canary, "{{ORACLE_CANARY_HIT}}")
         return out
@@ -100,3 +153,6 @@ class SecretsVault:
 
     def all_secret_values(self) -> list[str]:
         return list(self._values.values())
+
+    def to_metadata(self) -> dict[str, Any]:
+        return {"mission_id": self._mission_id, "registered_refs": sorted(self._handles.keys())}
