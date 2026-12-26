@@ -37,15 +37,38 @@ def _is_dynamic_string_expr(expr: ast.expr) -> bool:
     return False
 
 
+def _is_path_constructor_call(expr: ast.expr) -> bool:
+    if not isinstance(expr, ast.Call):
+        return False
+    if isinstance(expr.func, ast.Name) and expr.func.id == "Path":
+        return True
+    if isinstance(expr.func, ast.Attribute) and expr.func.attr == "Path":
+        return True
+    return False
+
+
+def _is_request_input_call(expr: ast.expr) -> bool:
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "get":
+        target = expr.func.value
+        if isinstance(target, ast.Attribute) and target.attr in ("args", "form", "values", "params", "headers"):
+            return True
+    return False
+
+
 def _is_dynamic_path_expr(expr: ast.expr) -> bool:
     if _is_dynamic_string_expr(expr):
+        return True
+    if isinstance(expr, ast.Subscript):
+        return True
+    if _is_request_input_call(expr):
         return True
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div):
         return not isinstance(expr.right, ast.Constant)
     if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "join":
         # e.g., os.path.join(base, user_input)
         return any(not isinstance(a, ast.Constant) for a in expr.args[1:])
-    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "Path":
+    if _is_path_constructor_call(expr):
+        assert isinstance(expr, ast.Call)
         return bool(expr.args) and (
             _is_dynamic_path_expr(expr.args[0])
             or any(not isinstance(a, ast.Constant) for a in expr.args[1:])
@@ -60,21 +83,35 @@ def _has_shell_true(call: ast.Call) -> bool:
     return False
 
 
-def _uses_shlex_quote(call: ast.Call) -> bool:
-    nodes_to_scan: list[ast.AST] = list(call.args) + [kw.value for kw in call.keywords]
-    for root in nodes_to_scan:
-        for sub in ast.walk(root):
-            if not isinstance(sub, ast.Call):
-                continue
-            if (
-                isinstance(sub.func, ast.Attribute)
-                and sub.func.attr == "quote"
-                and isinstance(sub.func.value, ast.Name)
-                and sub.func.value.id == "shlex"
-            ):
-                return True
-            if isinstance(sub.func, ast.Name) and sub.func.id == "quote":
-                return True
+def _is_shlex_quote_call(expr: ast.expr) -> bool:
+    if not isinstance(expr, ast.Call):
+        return False
+    if (
+        isinstance(expr.func, ast.Attribute)
+        and expr.func.attr == "quote"
+        and isinstance(expr.func.value, ast.Name)
+        and expr.func.value.id == "shlex"
+    ):
+        return True
+    if isinstance(expr.func, ast.Name) and expr.func.id == "quote":
+        return True
+    return False
+
+
+def _all_dynamic_parts_shlex_quoted(expr: ast.expr) -> bool:
+    """Return True iff every non-constant operand in a shell command expression is wrapped in shlex.quote()."""
+    if isinstance(expr, ast.Constant):
+        return True
+    if _is_shlex_quote_call(expr):
+        return True
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        return _all_dynamic_parts_shlex_quoted(expr.left) and _all_dynamic_parts_shlex_quoted(expr.right)
+    if isinstance(expr, ast.JoinedStr):
+        return all(
+            isinstance(part, ast.Constant)
+            or (isinstance(part, ast.FormattedValue) and _all_dynamic_parts_shlex_quoted(part.value))
+            for part in expr.values
+        )
     return False
 
 
@@ -157,6 +194,31 @@ def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
                     )
                 continue
 
+            # CWE-22: send_file() with dynamic or unguarded path argument
+            if (isinstance(node.func, ast.Name) and node.func.id == "send_file") or (
+                isinstance(node.func, ast.Attribute) and node.func.attr == "send_file"
+            ):
+                if (
+                    node.args
+                    and (_is_dynamic_path_expr(node.args[0]) or isinstance(node.args[0], ast.Name))
+                    and not _scope_has_path_guard(scope)
+                ):
+                    findings.append(
+                        StaticFinding(
+                            file_path=rel,
+                            sink_symbol="send_file",
+                            line_number=lineno,
+                            cwe="CWE-22",
+                            severity="high",
+                            title="Potential path traversal in send_file()",
+                            summary=(
+                                f"Unguarded path passed to send_file() at {rel}:{lineno}; "
+                                "use send_from_directory() or verify is_relative_to()."
+                            ),
+                        )
+                    )
+                continue
+
             if not isinstance(node.func, ast.Attribute):
                 continue
 
@@ -199,20 +261,17 @@ def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
             elif (owner == "subprocess" and attr in _SUBPROCESS_FUNCS and _has_shell_true(node)) or (
                 owner == "os" and attr in _OS_CMD_FUNCS
             ):
-                quoted = owner == "subprocess" and _uses_shlex_quote(node)
+                if owner == "subprocess" and node.args and _all_dynamic_parts_shlex_quoted(node.args[0]):
+                    continue
                 findings.append(
                     StaticFinding(
                         file_path=rel,
                         sink_symbol=f"{owner}.{attr}",
                         line_number=lineno,
                         cwe="CWE-78",
-                        severity="medium" if quoted else "high",
+                        severity="high",
                         title=f"Shell command execution via {owner}.{attr}()",
-                        summary=(
-                            f"Shell invocation with shlex.quote() at {rel}:{lineno}; prefer argument lists with shell=False."
-                            if quoted
-                            else f"Shell invocation at {rel}:{lineno}; pass argument lists with shell=False."
-                        ),
+                        summary=f"Shell invocation at {rel}:{lineno}; pass argument lists with shell=False.",
                     )
                 )
 

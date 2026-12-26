@@ -44,6 +44,27 @@ benign:
       path_contained: "true"
       cwe_category: "none"
       payload_sample: "/srv/data/reports/2026-summary.txt"
+  - event_id: "benign-nearmiss-sql-comment-007"
+    source: "db_audit"
+    fields:
+      query_mode: "parameterized"
+      cwe_category: "none"
+      payload_sample: "INSERT INTO comments (body) VALUES (?) -- user wrote: OR 1=1"
+  - event_id: "benign-nearmiss-dotdot-text-008"
+    source: "fs_audit"
+    fields:
+      path_contained: "true"
+      cwe_category: "none"
+      payload_sample: "/srv/data/notes/ellipsis..draft.txt"
+  - event_id: "benign-nearmiss-401-unauth-009"
+    source: "http_access"
+    fields:
+      http_method: "GET"
+      http_path: "/api/records/1"
+      http_status: "401"
+      auth_state: "missing_auth"
+      cwe_category: "none"
+      payload_sample: "correctly rejected unauthenticated request"
 
 alerts:
   CWE-862:

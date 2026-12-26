@@ -83,8 +83,6 @@ def test_ast_sast_downgrades_shlex_quote_shell_true_to_medium(tmp_path: Path) ->
     )
 
     findings = [f for f in scan_python_ast_sast(tmp_path) if f.cwe == "CWE-78"]
-    assert len(findings) == 2
-    by_line = {f.line_number: f for f in findings}
-    assert by_line[5].severity == "medium"
-    assert "shlex.quote()" in by_line[5].summary
-    assert by_line[8].severity == "high"
+    assert len(findings) == 1
+    assert findings[0].line_number == 8
+    assert findings[0].severity == "high"

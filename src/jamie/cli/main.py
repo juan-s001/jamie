@@ -50,6 +50,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         db_path=Path(args.db),
         target_repo=Path(args.target) if args.target else None,
         models_path=Path(args.models) if args.models else None,
+        telemetry_corpus_path=Path(args.telemetry_corpus) if getattr(args, "telemetry_corpus", None) else None,
         llm_profile=args.profile,
         dry_run=bool(args.dry_run),
         hmac_key=hmac_key,
@@ -230,6 +231,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--db", required=True, type=str, help="Path to Blackboard SQLite DB")
     p_run.add_argument("--target", type=str, default=None, help="Target repository path (defaults to roe.scope.repos[0])")
     p_run.add_argument("--models", type=str, default=None, help="Optional models.yaml for LLM-assisted triage/specs")
+    p_run.add_argument("--telemetry-corpus", type=str, default=None, help="Optional external telemetry_corpus.yaml override")
     p_run.add_argument("--profile", type=str, default="fast_structured", help="Model profile name in models.yaml")
     p_run.add_argument("--hmac-key-env", type=str, default=None, help="Env var holding HMAC key for roe.yaml verification")
     p_run.add_argument("--dry-run", action="store_true", help="Run deterministic checks without LLM calls or checkpoints")

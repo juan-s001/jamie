@@ -114,6 +114,7 @@ def run_mission(
     target_repo: Path | None = None,
     models_path: Path | None = None,
     configs_dir: Path | None = None,
+    telemetry_corpus_path: Path | None = None,
     llm_profile: str = "fast_structured",
     dry_run: bool = False,
     hmac_key: str | None = None,
@@ -212,8 +213,10 @@ def run_mission(
             policy=policy,
             oracle_secret=oracle_secret,
         )
-        corpus_path = default_configs / "telemetry_corpus.yaml"
+        corpus_path = telemetry_corpus_path or (default_configs / "telemetry_corpus.yaml")
         if not corpus_path.is_file():
+            if telemetry_corpus_path is not None:
+                raise FileNotFoundError(f"Telemetry corpus not found: {telemetry_corpus_path}")
             corpus_path = Path(__file__).resolve().parents[3] / "configs" / "telemetry_corpus.yaml"
         detection_passed = 0
         seen_cwes: set[str] = set()
