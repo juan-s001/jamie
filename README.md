@@ -140,11 +140,12 @@ Live `jamie run` missions require a signed, in-window `roe.yaml` whose `scope.re
 ```bash
 jamie doctor [--models ./configs/models.example.yaml]
 jamie roe sign --roe ./configs/roe.lab.yaml --out ./roe.signed.yaml --hmac-key-env JAMIE_ROE_KEY
-jamie run --roe ./roe.signed.yaml --target ./lab/app --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY [--models ./configs/models.example.yaml]
+jamie run --roe ./roe.signed.yaml --target ./lab/app --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY [--models ./configs/models.example.yaml] [--telemetry-corpus ./configs/telemetry_corpus.yaml]
 jamie status --db ./jamie.db --mission jamie-local-lab
 jamie checkpoints list --db ./jamie.db --mission jamie-local-lab [--pending]
-jamie checkpoints resolve --db ./jamie.db --mission jamie-local-lab --id <cp_id> --action APPROVE --actor human:you
-jamie audit verify --db ./jamie.db
+jamie checkpoints resolve --db ./jamie.db --mission jamie-local-lab --id <cp_id> --action APPROVE --actor human:you --hmac-key-env JAMIE_ROE_KEY
+jamie resume --roe ./roe.signed.yaml --target ./lab/app --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY
+jamie audit verify --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY
 jamie report --db ./jamie.db --mission jamie-local-lab --format markdown|json|sarif [--output report.sarif]
 ```
 
