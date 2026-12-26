@@ -91,15 +91,51 @@ def _cmd_checkpoints_list(args: argparse.Namespace) -> int:
 
 
 def _cmd_checkpoints_resolve(args: argparse.Namespace) -> int:
+    import os
+    import secrets
+
+    from jamie.checkpoints.approvals import (
+        MultiChannelApprovalRouter,
+        SignedApprovalToken,
+        sign_approval_token,
+    )
+    from jamie.checkpoints.manager import CheckpointError, validate_human_actor
+
+    hmac_key = (
+        os.environ.get(args.hmac_key_env)
+        if getattr(args, "hmac_key_env", None)
+        else os.environ.get("JAMIE_HMAC_KEY")
+    )
     bb = Blackboard(Path(args.db))
     try:
         mgr = CheckpointManager(bb, mission_id=args.mission)
-        rec = mgr.resolve_checkpoint(
-            checkpoint_id=args.id,
-            action=CheckpointAction(args.action),
-            actor=args.actor,
-            note=args.note,
-        )
+        if hmac_key:
+            validate_human_actor(args.actor)
+            channel, _, ident = args.actor.partition(":")
+            nonce = getattr(args, "nonce", None) or secrets.token_hex(12)
+            sig = getattr(args, "signature", None)
+            token = SignedApprovalToken(
+                channel=channel,
+                checkpoint_id=args.id,
+                action=CheckpointAction(args.action),
+                actor=ident,
+                nonce=nonce,
+                note=args.note,
+                signature_hex=sig or "",
+            )
+            if not sig:
+                token = sign_approval_token(token, hmac_key)
+            elif not getattr(args, "nonce", None):
+                raise CheckpointError("--signature requires --nonce")
+            router = MultiChannelApprovalRouter(mgr, channel_secrets={channel: hmac_key})
+            rec = router.process_approval(token)
+        else:
+            rec = mgr.resolve_checkpoint(
+                checkpoint_id=args.id,
+                action=CheckpointAction(args.action),
+                actor=args.actor,
+                note=args.note,
+            )
         print(json.dumps(rec.model_dump(mode="json"), indent=2))
         return 0
     finally:
@@ -199,6 +235,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_cp_res.add_argument("--action", required=True, choices=[a.value for a in CheckpointAction])
     p_cp_res.add_argument("--actor", required=True, type=str)
     p_cp_res.add_argument("--note", type=str, default=None)
+    p_cp_res.add_argument("--hmac-key-env", type=str, default=None, help="Env var holding HMAC key for signed approval")
+    p_cp_res.add_argument("--nonce", type=str, default=None, help="Unique nonce for signed approval replay protection")
+    p_cp_res.add_argument("--signature", type=str, default=None, help="Optional pre-computed HMAC-SHA256 approval signature")
     p_cp_res.set_defaults(func=_cmd_checkpoints_resolve)
 
     p_aud = sub.add_parser("audit", help="Audit log integrity tools")

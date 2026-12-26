@@ -145,6 +145,12 @@ class CheckpointManager:
                 return True
         return False
 
+    def _mission_requires_signed_approvals(self) -> bool:
+        for ev in self._bb.list_events(mission_id=self._mission_id):
+            if ev.event_type == EventType.MISSION_CREATED:
+                return bool(ev.payload.get("signed_approvals_required", False))
+        return False
+
     def resolve_checkpoint(
         self,
         *,
@@ -156,9 +162,9 @@ class CheckpointManager:
         signed_verified: bool = False,
         now_utc: datetime | None = None,
     ) -> CheckpointRecord:
-        if self._require_signed_approvals and not signed_verified:
+        if (self._require_signed_approvals or self._mission_requires_signed_approvals()) and not signed_verified:
             raise CheckpointError(
-                "This CheckpointManager requires HMAC-signed approvals via MultiChannelApprovalRouter"
+                "This mission requires HMAC-signed approvals via MultiChannelApprovalRouter (--hmac-key-env)"
             )
         rec = self.get_checkpoint(checkpoint_id)
         if rec.status != "PENDING":

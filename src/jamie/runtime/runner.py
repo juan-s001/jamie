@@ -161,7 +161,7 @@ def run_mission(
         cp_mgr = CheckpointManager(
             bb,
             mission_id=roe.mission_id,
-            require_signed_approvals=(roe.autonomy.tier >= 3),
+            require_signed_approvals=(not dry_run),
         )
 
         orch = DeterministicOrchestrator(
@@ -175,6 +175,7 @@ def run_mission(
                 "dry_run": dry_run,
                 "target_repo": str(resolved_target),
                 "oracle_mac_required": not dry_run,
+                "signed_approvals_required": not dry_run,
             }
         )
         orch.transition_mission(MissionState.PREFLIGHT, reason="roe_loaded")
