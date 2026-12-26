@@ -107,10 +107,21 @@ def _cmd_checkpoints_resolve(args: argparse.Namespace) -> int:
 
 
 def _cmd_audit_verify(args: argparse.Namespace) -> int:
+    import os
+
+    hmac_key = (
+        os.environ.get(args.hmac_key_env)
+        if getattr(args, "hmac_key_env", None)
+        else os.environ.get("JAMIE_HMAC_KEY")
+    )
     bb = Blackboard(Path(args.db))
     try:
-        ok, err = _verify_chain(bb)
-        print(json.dumps({"valid": ok, "error": err}, indent=2))
+        try:
+            bb.verify_chain(hmac_key=hmac_key)
+            ok, err = True, None
+        except ChainTamperError as exc:
+            ok, err = False, str(exc)
+        print(json.dumps({"valid": ok, "error": err, "oracle_mac_verified": bool(hmac_key)}, indent=2))
         return 0 if ok else 2
     finally:
         bb.close()
@@ -192,8 +203,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_aud = sub.add_parser("audit", help="Audit log integrity tools")
     aud_sub = p_aud.add_subparsers(dest="audit_cmd", required=True)
-    p_aud_ver = aud_sub.add_parser("verify", help="Verify Blackboard SHA-256 hash chain")
+    p_aud_ver = aud_sub.add_parser("verify", help="Verify Blackboard SHA-256 hash chain and oracle MACs")
     p_aud_ver.add_argument("--db", required=True, type=str)
+    p_aud_ver.add_argument("--hmac-key-env", type=str, default=None, help="Env var holding mission HMAC key to verify oracle MACs")
     p_aud_ver.set_defaults(func=_cmd_audit_verify)
 
     p_rep = sub.add_parser("report", help="Export mission report (markdown, json, sarif)")

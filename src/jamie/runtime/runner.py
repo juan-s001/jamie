@@ -144,7 +144,15 @@ def run_mission(
 
     import secrets as _secrets
 
-    oracle_secret = _secrets.token_bytes(32) if not dry_run else None
+    from jamie.core.blackboard import derive_oracle_secret
+
+    oracle_secret: bytes | None = None
+    if not dry_run:
+        oracle_secret = (
+            derive_oracle_secret(hmac_key, roe.mission_id)
+            if hmac_key
+            else _secrets.token_bytes(32)
+        )
     bb = Blackboard(db_path, oracle_secret=oracle_secret)
     try:
         vault = SecretsVault(mission_id=roe.mission_id, blackboard=bb)
@@ -162,7 +170,13 @@ def run_mission(
             tier=roe.autonomy.tier,
             max_retries_per_finding=roe.budgets.max_retries_per_finding,
         )
-        orch.initialize_mission(payload={"dry_run": dry_run, "target_repo": str(resolved_target)})
+        orch.initialize_mission(
+            payload={
+                "dry_run": dry_run,
+                "target_repo": str(resolved_target),
+                "oracle_mac_required": not dry_run,
+            }
+        )
         orch.transition_mission(MissionState.PREFLIGHT, reason="roe_loaded")
         orch.transition_mission(MissionState.RUNNING, reason="preflight_passed")
 
@@ -324,7 +338,7 @@ def run_mission(
             final_status = MissionState.COMPLETED.value
 
         AdvisoryManagerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy).summarize_mission()
-        verified_events = bb.verify_chain()
+        verified_events = bb.verify_chain(oracle_secret=oracle_secret)
 
         return MissionRunSummary(
             mission_id=roe.mission_id,

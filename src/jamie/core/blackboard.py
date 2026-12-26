@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS events (
     ts_utc         TEXT NOT NULL,
     prev_hash      TEXT NOT NULL,
     entry_hash     TEXT NOT NULL UNIQUE,
+    writer_mac     TEXT,
     UNIQUE (finding_id, finding_ver),
     CHECK (
         (finding_id IS NULL AND finding_ver IS NULL)
@@ -144,6 +145,17 @@ def is_valid_human_actor(actor: str) -> bool:
     return True
 
 
+def derive_oracle_secret(hmac_key: str, mission_id: str) -> bytes:
+    """Deterministically derive a per-mission 32-byte oracle MAC secret from the mission HMAC key."""
+    import hmac
+
+    return hmac.new(
+        hmac_key.encode("utf-8"),
+        f"jamie-oracle-mac-v1:{mission_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
+
+
 def compute_oracle_mac(
     oracle_secret: bytes,
     *,
@@ -177,8 +189,9 @@ def _validate_event_writer(
     mission_id: str = "",
     finding_id: str | None = None,
     payload: dict[str, Any] | None = None,
+    require_oracle_mac: bool = False,
 ) -> None:
-    """Enforce per-EventType writer authority and optional HMAC oracle authentication."""
+    """Enforce per-EventType writer authority and HMAC oracle authentication."""
     import hmac
 
     if not actor or not actor.strip():
@@ -187,6 +200,11 @@ def _validate_event_writer(
         if actor not in CANONICAL_ORACLE_ACTORS:
             raise UnauthorizedEventWriterError(
                 f"Event {event_type.value} requires a canonical oracle writer {sorted(CANONICAL_ORACLE_ACTORS)} (got {actor!r})"
+            )
+        if require_oracle_mac and oracle_secret is None:
+            raise UnauthorizedEventWriterError(
+                f"Mission {mission_id!r} requires oracle HMAC authentication, "
+                "but Blackboard was opened without oracle_secret"
             )
         if oracle_secret is not None:
             expected = compute_oracle_mac(
@@ -233,8 +251,21 @@ class Blackboard:
         self._conn = sqlite3.connect(str(db_path), isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA_SQL)
+        cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(events)").fetchall()}
+        if "writer_mac" not in cols:
+            self._conn.execute("ALTER TABLE events ADD COLUMN writer_mac TEXT")
         if os.name == "posix" and db_path.exists():
             os.chmod(db_path, 0o600)
+
+    def _mission_requires_oracle_mac(self, mission_id: str) -> bool:
+        row = self._conn.execute(
+            "SELECT payload_json FROM events WHERE mission_id = ? AND event_type = ? ORDER BY seq ASC LIMIT 1",
+            (mission_id, EventType.MISSION_CREATED.value),
+        ).fetchone()
+        if row is None:
+            return False
+        payload = json.loads(row["payload_json"])
+        return bool(payload.get("oracle_mac_required", False))
 
     def close(self) -> None:
         self._conn.close()
@@ -258,6 +289,10 @@ class Blackboard:
         writer_mac: str | None = None,
     ) -> EventRecord:
         """Atomically append a hash-chained event with writer authorization and optimistic finding versioning."""
+        require_mac = self._mission_requires_oracle_mac(mission_id) if event_type in (
+            EventType.ORACLE_PASSED,
+            EventType.ORACLE_FAILED,
+        ) else False
         _validate_event_writer(
             event_type,
             actor,
@@ -266,6 +301,7 @@ class Blackboard:
             mission_id=mission_id,
             finding_id=finding_id,
             payload=payload,
+            require_oracle_mac=require_mac,
         )
         event_id = uuid.uuid4().hex
         ts = ts_utc or utc_now_iso()
@@ -311,8 +347,8 @@ class Blackboard:
                 """
                 INSERT INTO events (
                     seq, event_id, mission_id, finding_id, finding_ver,
-                    actor, event_type, payload_json, ts_utc, prev_hash, entry_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    actor, event_type, payload_json, ts_utc, prev_hash, entry_hash, writer_mac
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     next_seq,
@@ -326,6 +362,7 @@ class Blackboard:
                     ts,
                     prev_hash,
                     entry_hash,
+                    writer_mac,
                 ),
             )
             self._conn.execute("COMMIT")
@@ -389,10 +426,18 @@ class Blackboard:
             for r in rows
         ]
 
-    def verify_chain(self) -> int:
-        """Verify the complete SHA-256 event hash chain. Returns verified event count."""
+    def verify_chain(
+        self,
+        *,
+        hmac_key: str | None = None,
+        oracle_secret: bytes | None = None,
+    ) -> int:
+        """Verify the complete SHA-256 event hash chain and (when required/keyed) oracle event MACs."""
+        import hmac
+
         rows = self._conn.execute("SELECT * FROM events ORDER BY seq ASC").fetchall()
         expected_prev = GENESIS_HASH
+        missions_requiring_mac: set[str] = set()
         for row in rows:
             if row["prev_hash"] != expected_prev:
                 raise ChainTamperError(
@@ -414,6 +459,32 @@ class Blackboard:
                 raise ChainTamperError(
                     f"Hash chain tampered at seq={row['seq']}: entry_hash mismatch"
                 )
+            if row["event_type"] == EventType.MISSION_CREATED.value:
+                if json.loads(row["payload_json"]).get("oracle_mac_required"):
+                    missions_requiring_mac.add(row["mission_id"])
+            elif row["event_type"] in (EventType.ORACLE_PASSED.value, EventType.ORACLE_FAILED.value):
+                needs_mac = row["mission_id"] in missions_requiring_mac
+                stored_mac = row["writer_mac"]
+                if needs_mac and not stored_mac:
+                    raise ChainTamperError(
+                        f"Oracle event at seq={row['seq']} is missing required writer_mac"
+                    )
+                sec = oracle_secret or (
+                    derive_oracle_secret(hmac_key, row["mission_id"]) if hmac_key else None
+                )
+                if sec is not None and (needs_mac or stored_mac):
+                    expected_mac = compute_oracle_mac(
+                        sec,
+                        mission_id=row["mission_id"],
+                        finding_id=row["finding_id"],
+                        actor=row["actor"],
+                        event_type=EventType(row["event_type"]),
+                        payload=json.loads(row["payload_json"]),
+                    )
+                    if not stored_mac or not hmac.compare_digest(stored_mac, expected_mac):
+                        raise ChainTamperError(
+                            f"Oracle event at seq={row['seq']} failed HMAC writer_mac verification"
+                        )
             expected_prev = row["entry_hash"]
         return len(rows)
 
