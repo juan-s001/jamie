@@ -58,6 +58,27 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_resume(args: argparse.Namespace) -> int:
+    import os
+
+    from jamie.runtime.runner import resume_mission
+
+    hmac_key = (
+        os.environ.get(args.hmac_key_env)
+        if args.hmac_key_env
+        else os.environ.get("JAMIE_HMAC_KEY")
+    )
+    summary = resume_mission(
+        roe_path=Path(args.roe),
+        db_path=Path(args.db),
+        target_repo=Path(args.target) if args.target else None,
+        hmac_key=hmac_key,
+        dry_run=bool(args.dry_run),
+    )
+    print(json.dumps(summary.model_dump(mode="json"), indent=2))
+    return 0
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     bb = Blackboard(Path(args.db))
     try:
@@ -213,6 +234,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--hmac-key-env", type=str, default=None, help="Env var holding HMAC key for roe.yaml verification")
     p_run.add_argument("--dry-run", action="store_true", help="Run deterministic checks without LLM calls or checkpoints")
     p_run.set_defaults(func=_cmd_run)
+
+    p_resume = sub.add_parser("resume", help="Resume a paused mission after CP-4 approvals through verification, patching, replay, and Tier 3 defense")
+    p_resume.add_argument("--roe", required=True, type=str, help="Path to roe.yaml")
+    p_resume.add_argument("--db", required=True, type=str, help="Path to Blackboard SQLite DB")
+    p_resume.add_argument("--target", type=str, default=None, help="Target repository path (defaults to roe.scope.repos[0])")
+    p_resume.add_argument("--hmac-key-env", type=str, default=None, help="Env var holding HMAC key for RoE & oracle MAC derivation")
+    p_resume.add_argument("--dry-run", action="store_true", help="Resume a dry-run mission without RoE signature check")
+    p_resume.set_defaults(func=_cmd_resume)
 
     p_status = sub.add_parser("status", help="Show mission event summary")
     p_status.add_argument("--db", required=True, type=str)

@@ -163,7 +163,10 @@ class ReplayOracle:
         blackboard: Blackboard | None = None,
         mission_id: str | None = None,
         finding_id: str | None = None,
+        oracle_secret: bytes | None = None,
     ) -> ReplayResult:
+        from jamie.core.blackboard import compute_oracle_mac
+
         variants = deterministic_variants(base_input)
         if extra_variant is not None:
             variants.append(("followup_variant", extra_variant))
@@ -191,11 +194,26 @@ class ReplayOracle:
             )
 
         if blackboard is not None and mission_id is not None and finding_id is not None:
+            ev_type = EventType.ORACLE_PASSED if result.patch_holds else EventType.ORACLE_FAILED
+            payload = {"kind": "replay", **result.model_dump(mode="json")}
+            mac = (
+                compute_oracle_mac(
+                    oracle_secret,
+                    mission_id=mission_id,
+                    finding_id=finding_id,
+                    actor="oracle.replay",
+                    event_type=ev_type,
+                    payload=payload,
+                )
+                if oracle_secret is not None
+                else None
+            )
             blackboard.append_event(
                 mission_id=mission_id,
                 actor="oracle.replay",
-                event_type=EventType.ORACLE_PASSED if result.patch_holds else EventType.ORACLE_FAILED,
-                payload={"kind": "replay", **result.model_dump(mode="json")},
+                event_type=ev_type,
+                payload=payload,
                 finding_id=finding_id,
+                writer_mac=mac,
             )
         return result

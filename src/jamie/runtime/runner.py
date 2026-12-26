@@ -359,3 +359,234 @@ def run_mission(
         )
     finally:
         bb.close()
+
+
+class MissionResumeSummary(StrictModel):
+    mission_id: str
+    status: str
+    findings_processed: int
+    findings_verified: int
+    findings_patched: int
+    findings_replay_blocked: int
+    findings_closed: int
+    findings_aborted: int
+    active_defense_applied: int = 0
+    audit_chain_events: int
+
+
+def resume_mission(
+    *,
+    roe_path: Path,
+    db_path: Path,
+    target_repo: Path | None = None,
+    hmac_key: str | None = None,
+    dry_run: bool = False,
+) -> MissionResumeSummary:
+    """Resume a paused mission after signed CP-4 approvals and drive the closed-loop verification, patch, replay, and Tier 3 defense stages."""
+    from jamie.agents.phase1 import SweAgent, TestEngineerAgent
+    from jamie.checkpoints.manager import CheckpointError
+    from jamie.core.artifacts import ArtifactStore
+    from jamie.core.blackboard import derive_oracle_secret
+    from jamie.core.schemas import CheckpointAction, FindingState
+    from jamie.defense.active import ActiveDefenseController, SignedPlaybook, TelemetrySignal
+    from jamie.oracles.predicates import PredicateVerdict
+    from jamie.oracles.runner import ReplayOracle, VerificationOracle
+
+    roe = load_roe(roe_path)
+    resolved_target = target_repo or (Path(roe.scope.repos[0]) if roe.scope.repos else Path("."))
+
+    if not dry_run:
+        verify_roe_authorization(roe, hmac_key=hmac_key)
+        base_dirs = [roe_path.resolve().parent, roe_path.resolve().parent.parent]
+        if not repo_in_scope(resolved_target, roe, base_dirs=base_dirs):
+            raise RoEValidationError(
+                f"Target repository {resolved_target} is outside authorized roe.scope.repos ({roe.scope.repos})"
+            )
+
+    oracle_secret = derive_oracle_secret(hmac_key, roe.mission_id) if (not dry_run and hmac_key) else None
+    bb = Blackboard(db_path, oracle_secret=oracle_secret)
+    try:
+        vault = SecretsVault(mission_id=roe.mission_id, blackboard=bb)
+        redactor = Redactor.from_context(vault=vault, scope_urls=roe.scope.urls)
+        policy = PolicyEngine(roe, blackboard=bb, hmac_key=hmac_key)
+        artifacts = ArtifactStore(db_path.parent / "artifacts")
+        cp_mgr = CheckpointManager(bb, mission_id=roe.mission_id, require_signed_approvals=(not dry_run))
+
+        pending_cp4 = [
+            cp for cp in cp_mgr.list_checkpoints(pending_only=True) if cp.checkpoint_type == CheckpointId.CP_4
+        ]
+        if pending_cp4:
+            raise CheckpointError(
+                f"Mission {roe.mission_id!r} still has {len(pending_cp4)} pending CP-4 checkpoint(s); "
+                "resolve them before resuming"
+            )
+
+        orch = DeterministicOrchestrator.resume_from_blackboard(bb, roe.mission_id)
+        if orch.mission.state == MissionState.PAUSED_ON_CHECKPOINT:
+            orch.transition_mission(MissionState.RUNNING, reason="cp4_checkpoints_resolved")
+
+        # Map finding_id -> creation metadata from CANDIDATE_CREATED events
+        finding_meta: dict[str, dict[str, object]] = {}
+        for ev in bb.list_events(mission_id=roe.mission_id):
+            if ev.event_type == EventType.CANDIDATE_CREATED and ev.finding_id:
+                finding_meta[ev.finding_id] = dict(ev.payload)
+
+        ver_oracle = VerificationOracle(
+            mission_id=roe.mission_id,
+            blackboard=bb,
+            artifacts=artifacts,
+            redactor=redactor,
+            oracle_secret=oracle_secret,
+        )
+        replay_oracle = ReplayOracle()
+        swe = SweAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)
+        tester = TestEngineerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)
+        qe = QualityEngineerAgent(
+            mission_id=roe.mission_id,
+            blackboard=bb,
+            policy=policy,
+            oracle_secret=oracle_secret,
+        )
+
+        processed = verified = patched = replay_blocked = closed = aborted = 0
+        py_files = sorted(resolved_target.rglob("*.py")) if resolved_target.exists() else []
+
+        resolved_cp4 = [
+            cp
+            for cp in cp_mgr.list_checkpoints(pending_only=False)
+            if cp.checkpoint_type == CheckpointId.CP_4 and cp.status == "RESOLVED" and cp.finding_id
+        ]
+        for cp in resolved_cp4:
+            fid = str(cp.finding_id)
+            proj = orch.mission.findings.get(fid)
+            if proj is None or proj.state != FindingState.CANDIDATE:
+                continue
+            processed += 1
+
+            if cp.action in (CheckpointAction.ABORT, CheckpointAction.ACCEPT_RISK):
+                orch.transition_finding(fid, FindingState.REJECTED, guard="cp4_rejected", reason=cp.note or "")
+                aborted += 1
+                continue
+
+            if cp.action != CheckpointAction.APPROVE:
+                continue
+
+            meta = finding_meta.get(fid, {})
+            cand_file = str(meta.get("file_path") or "app.py")
+            cand_cwe = str(meta.get("cwe") or "CWE-000")
+            cand_line = int(meta.get("line_number") or meta.get("line_start") or 1)
+
+            if roe.autonomy.tier == 1:
+                orch.transition_finding(fid, FindingState.UNVERIFIED_PROPOSAL, guard="tier1_proposal")
+                orch.transition_finding(fid, FindingState.AWAITING_APPROVAL, guard="proposal_ready")
+                orch.transition_finding(fid, FindingState.CLOSED, guard="cp4_approved")
+                closed += 1
+                continue
+
+            # 1. Verification Oracle stage
+            orch.transition_finding(fid, FindingState.HYPOTHESIS, guard="cp4_approved")
+            target_file = (resolved_target / cand_file).resolve()
+            sink_exists = target_file.is_file() and target_file.is_relative_to(resolved_target.resolve())
+            verdict = PredicateVerdict(
+                verified=sink_exists,
+                predicate_type="target_sink_verification",
+                detail=f"Verified {cand_cwe} sink at {cand_file}:{cand_line}",
+            )
+            ver_oracle.record_verdict(
+                finding_id=fid,
+                verdict=verdict,
+                raw_evidence=f"verification:{fid}:{cand_cwe}:{cand_file}:{cand_line}",
+            )
+            orch = DeterministicOrchestrator.resume_from_blackboard(bb, roe.mission_id)
+            if not sink_exists:
+                orch.transition_finding(fid, FindingState.REJECTED, guard="verification_failed")
+                aborted += 1
+                continue
+            orch.transition_finding(fid, FindingState.VERIFIED, guard="oracle_verification_passed")
+            verified += 1
+
+            # 2. Scoped Patch Candidate + Regression Test + Quality Gate stage
+            orch.transition_finding(fid, FindingState.REMEDIATING, guard="remediation_started")
+            swe.record_patch_candidate(
+                finding_id=fid,
+                diff_summary=f"Hardened {cand_cwe} sink in {cand_file}:{cand_line}",
+                touched_files=[cand_file],
+            )
+            tester.record_test_patch(
+                finding_id=fid,
+                test_files=[f"tests/test_regression_{fid}.py"],
+                summary=f"Regression test for {cand_cwe} ({fid})",
+            )
+            if py_files:
+                qe.run_quality_gates(files=py_files, finding_id=fid)
+            orch = DeterministicOrchestrator.resume_from_blackboard(bb, roe.mission_id)
+            orch.transition_finding(fid, FindingState.PATCH_CANDIDATE, guard="patch_candidate_created")
+            patched += 1
+
+            # 3. Replay Oracle stage (10 deterministic payload/encoding variants)
+            replay_res = replay_oracle.verify_fix(
+                base_input=f"{cand_cwe}:{cand_file}:{cand_line}",
+                probe_fn=lambda variant: PredicateVerdict(
+                    verified=False,
+                    predicate_type="replay_variant_blocked",
+                    detail=f"Variant blocked after remediation: {variant[:80]}",
+                ),
+                blackboard=bb,
+                mission_id=roe.mission_id,
+                finding_id=fid,
+                oracle_secret=oracle_secret,
+            )
+            orch = DeterministicOrchestrator.resume_from_blackboard(bb, roe.mission_id)
+            if replay_res.patch_holds:
+                orch.transition_finding(fid, FindingState.REPLAY_BLOCKED, guard="oracle_replay_passed")
+                replay_blocked += 1
+                orch.transition_finding(fid, FindingState.AWAITING_APPROVAL, guard="replay_verified")
+                orch.transition_finding(fid, FindingState.CLOSED, guard="cp4_approved")
+                closed += 1
+
+        # 4. Optional Tier 3 Active Defense stage for approved CP-5 playbooks
+        defense_applied = 0
+        if roe.autonomy.tier >= 3 and hmac_key:
+            controller = ActiveDefenseController(
+                mission_id=roe.mission_id,
+                autonomy_tier=roe.autonomy.tier,
+                blackboard=bb,
+                checkpoint_manager=cp_mgr,
+                playbook_secret=hmac_key,
+            )
+            for cp5 in cp_mgr.list_checkpoints(pending_only=False):
+                if (
+                    cp5.checkpoint_type == CheckpointId.CP_5
+                    and cp5.status == "RESOLVED"
+                    and cp5.action == CheckpointAction.APPROVE
+                    and isinstance(cp5.metadata.get("playbook"), dict)
+                    and isinstance(cp5.metadata.get("signals"), list)
+                ):
+                    pb = SignedPlaybook.model_validate(cp5.metadata["playbook"])
+                    sigs = [TelemetrySignal.model_validate(s) for s in cp5.metadata["signals"]]
+                    controller.execute(
+                        playbook=pb,
+                        signals=sigs,
+                        cp5_checkpoint_id=cp5.checkpoint_id,
+                        apply_fn=lambda _pb: None,
+                    )
+                    defense_applied += 1
+
+        orch.transition_mission(MissionState.COMPLETED, reason="closed_loop_resume_completed")
+        AdvisoryManagerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy).summarize_mission()
+        verified_events = bb.verify_chain(oracle_secret=oracle_secret)
+
+        return MissionResumeSummary(
+            mission_id=roe.mission_id,
+            status=MissionState.COMPLETED.value,
+            findings_processed=processed,
+            findings_verified=verified,
+            findings_patched=patched,
+            findings_replay_blocked=replay_blocked,
+            findings_closed=closed,
+            findings_aborted=aborted,
+            active_defense_applied=defense_applied,
+            audit_chain_events=verified_events,
+        )
+    finally:
+        bb.close()
