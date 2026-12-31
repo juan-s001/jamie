@@ -1,0 +1,466 @@
+version: "1.0"
+corpus_id: "external-python-cwe50-v1"
+description: >-
+  50-case Python CWE evaluation corpus (25 vulnerable, 25 hardened/safe) modeled on
+  NIST Juliet / OWASP Benchmark patterns across CWE-89, CWE-78, CWE-94, CWE-502,
+  CWE-22, and CWE-862, including interprocedural/dynamic-dispatch hard cases to
+  measure honest AST recall and named misses.
+
+cases:
+  # --- CWE-89: SQL Injection (5 vuln, 4 safe) ---
+  - id: ext-sqli-01
+    cwe: CWE-89
+    expected_vulnerable: true
+    filename: sqli_01.py
+    code: |
+      def get_order(cur, order_id):
+          return cur.execute(f"SELECT * FROM orders WHERE id = {order_id}")
+
+  - id: ext-sqli-02
+    cwe: CWE-89
+    expected_vulnerable: true
+    filename: sqli_02.py
+    code: |
+      def find_account(cur, email):
+          return cur.execute("SELECT * FROM accounts WHERE email = '" + email + "'")
+
+  - id: ext-sqli-03
+    cwe: CWE-89
+    expected_vulnerable: true
+    filename: sqli_03.py
+    code: |
+      def search_items(cur, term):
+          return cur.execute("SELECT * FROM items WHERE name = '%s'" % term)
+
+  - id: ext-sqli-04
+    cwe: CWE-89
+    expected_vulnerable: true
+    filename: sqli_04.py
+    code: |
+      def filter_users(cur, role):
+          return cur.execute("SELECT * FROM users WHERE role = '{}'".format(role))
+
+  - id: ext-sqli-05-interprocedural
+    cwe: CWE-89
+    expected_vulnerable: true
+    filename: sqli_05_hard.py
+    code: |
+      def _build_query(table, key):
+          return f"SELECT * FROM {table} WHERE k = {key}"
+      def run_indirect(cur, key):
+          q = _build_query("audit_log", key)
+          return cur.execute(q)
+
+  - id: ext-sqli-safe-01
+    cwe: CWE-89
+    expected_vulnerable: false
+    filename: sqli_safe_01.py
+    code: |
+      def get_order(cur, order_id):
+          return cur.execute("SELECT * FROM orders WHERE id = ?", (order_id,))
+
+  - id: ext-sqli-safe-02
+    cwe: CWE-89
+    expected_vulnerable: false
+    filename: sqli_safe_02.py
+    code: |
+      def find_account(cur, email):
+          return cur.execute("SELECT * FROM accounts WHERE email = %s", (email,))
+
+  - id: ext-sqli-safe-03
+    cwe: CWE-89
+    expected_vulnerable: false
+    filename: sqli_safe_03.py
+    code: |
+      def count_all(cur):
+          return cur.execute("SELECT COUNT(*) FROM orders")
+
+  - id: ext-sqli-safe-04
+    cwe: CWE-89
+    expected_vulnerable: false
+    filename: sqli_safe_04.py
+    code: |
+      def fetch_by_status(cur, status):
+          sql = "SELECT id, name FROM jobs WHERE status = :st"
+          return cur.execute(sql, {"st": status})
+
+  # --- CWE-78: OS Command Injection (5 vuln, 5 safe) ---
+  - id: ext-cmdi-01
+    cwe: CWE-78
+    expected_vulnerable: true
+    filename: cmdi_01.py
+    code: |
+      import subprocess
+      def ping_host(host):
+          return subprocess.run(f"ping -c 1 {host}", shell=True)
+
+  - id: ext-cmdi-02
+    cwe: CWE-78
+    expected_vulnerable: true
+    filename: cmdi_02.py
+    code: |
+      import os
+      def list_dir(path):
+          return os.system("ls -la " + path)
+
+  - id: ext-cmdi-03
+    cwe: CWE-78
+    expected_vulnerable: true
+    filename: cmdi_03.py
+    code: |
+      import subprocess
+      def grep_logs(pattern):
+          return subprocess.Popen("grep " + pattern + " /var/log/app.log", shell=True)
+
+  - id: ext-cmdi-04
+    cwe: CWE-78
+    expected_vulnerable: true
+    filename: cmdi_04.py
+    code: |
+      import subprocess
+      def check_disk(mount):
+          return subprocess.check_output(f"df -h {mount}", shell=True)
+
+  - id: ext-cmdi-05-interprocedural
+    cwe: CWE-78
+    expected_vulnerable: true
+    filename: cmdi_05_hard.py
+    code: |
+      import os
+      def _invoke(fn, arg):
+          return fn(arg)
+      def run_indirect(user_arg):
+          return _invoke(os.system, f"echo {user_arg}")
+
+  - id: ext-cmdi-safe-01
+    cwe: CWE-78
+    expected_vulnerable: false
+    filename: cmdi_safe_01.py
+    code: |
+      import subprocess
+      def ping_host(host):
+          return subprocess.run(["ping", "-c", "1", host], check=False)
+
+  - id: ext-cmdi-safe-02
+    cwe: CWE-78
+    expected_vulnerable: false
+    filename: cmdi_safe_02.py
+    code: |
+      import shlex
+      import subprocess
+      def list_dir(path):
+          return subprocess.run("ls -la " + shlex.quote(path), shell=True)
+
+  - id: ext-cmdi-safe-03
+    cwe: CWE-78
+    expected_vulnerable: false
+    filename: cmdi_safe_03.py
+    code: |
+      import subprocess
+      def git_status():
+          return subprocess.check_output(["git", "status", "--short"])
+
+  - id: ext-cmdi-safe-04
+    cwe: CWE-78
+    expected_vulnerable: false
+    filename: cmdi_safe_04.py
+    code: |
+      import subprocess
+      def show_date():
+          return subprocess.run("date -u", shell=True)
+
+  - id: ext-cmdi-safe-05
+    cwe: CWE-78
+    expected_vulnerable: false
+    filename: cmdi_safe_05.py
+    code: |
+      import subprocess
+      def run_pytest(path):
+          return subprocess.Popen(["pytest", "-q", path])
+
+  # --- CWE-94: Code Injection (4 vuln, 4 safe) ---
+  - id: ext-codei-01
+    cwe: CWE-94
+    expected_vulnerable: true
+    filename: codei_01.py
+    code: |
+      def calc(expr):
+          return eval(expr)
+
+  - id: ext-codei-02
+    cwe: CWE-94
+    expected_vulnerable: true
+    filename: codei_02.py
+    code: |
+      def run_script(src):
+          exec(src)
+
+  - id: ext-codei-03
+    cwe: CWE-94
+    expected_vulnerable: true
+    filename: codei_03.py
+    code: |
+      def eval_with_ctx(expr, ctx):
+          return eval(expr, ctx)
+
+  - id: ext-codei-04-dynamic-dispatch
+    cwe: CWE-94
+    expected_vulnerable: true
+    filename: codei_04_hard.py
+    code: |
+      import builtins
+      def dynamic_eval(expr):
+          fn = getattr(builtins, "eval")
+          return fn(expr)
+
+  - id: ext-codei-safe-01
+    cwe: CWE-94
+    expected_vulnerable: false
+    filename: codei_safe_01.py
+    code: |
+      import ast
+      def parse_literal(expr):
+          return ast.literal_eval(expr)
+
+  - id: ext-codei-safe-02
+    cwe: CWE-94
+    expected_vulnerable: false
+    filename: codei_safe_02.py
+    code: |
+      import json
+      def parse_json(raw):
+          return json.loads(raw)
+
+  - id: ext-codei-safe-03
+    cwe: CWE-94
+    expected_vulnerable: false
+    filename: codei_safe_03.py
+    code: |
+      def safe_eval_literal():
+          return eval("1 + 2")
+
+  - id: ext-codei-safe-04
+    cwe: CWE-94
+    expected_vulnerable: false
+    filename: codei_safe_04.py
+    code: |
+      def evaluate_score(a, b):
+          return a + b
+
+  # --- CWE-502: Unsafe Deserialization (4 vuln, 4 safe) ---
+  - id: ext-deser-01
+    cwe: CWE-502
+    expected_vulnerable: true
+    filename: deser_01.py
+    code: |
+      import pickle
+      def load_blob(raw):
+          return pickle.loads(raw)
+
+  - id: ext-deser-02
+    cwe: CWE-502
+    expected_vulnerable: true
+    filename: deser_02.py
+    code: |
+      import pickle
+      def load_file(fp):
+          return pickle.load(fp)
+
+  - id: ext-deser-03
+    cwe: CWE-502
+    expected_vulnerable: true
+    filename: deser_03.py
+    code: |
+      import yaml
+      def parse_cfg(text):
+          return yaml.load(text)
+
+  - id: ext-deser-04
+    cwe: CWE-502
+    expected_vulnerable: true
+    filename: deser_04.py
+    code: |
+      import yaml
+      def parse_unsafe(text):
+          return yaml.load(text, Loader=yaml.UnsafeLoader)
+
+  - id: ext-deser-safe-01
+    cwe: CWE-502
+    expected_vulnerable: false
+    filename: deser_safe_01.py
+    code: |
+      import yaml
+      def parse_cfg(text):
+          return yaml.safe_load(text)
+
+  - id: ext-deser-safe-02
+    cwe: CWE-502
+    expected_vulnerable: false
+    filename: deser_safe_02.py
+    code: |
+      import yaml
+      def parse_cfg_loader(text):
+          return yaml.load(text, Loader=yaml.SafeLoader)
+
+  - id: ext-deser-safe-03
+    cwe: CWE-502
+    expected_vulnerable: false
+    filename: deser_safe_03.py
+    code: |
+      import json
+      def load_blob(raw):
+          return json.loads(raw)
+
+  - id: ext-deser-safe-04
+    cwe: CWE-502
+    expected_vulnerable: false
+    filename: deser_safe_04.py
+    code: |
+      import tomllib
+      def load_toml(text):
+          return tomllib.loads(text)
+
+  # --- CWE-22: Path Traversal (4 vuln, 4 safe) ---
+  - id: ext-path-01
+    cwe: CWE-22
+    expected_vulnerable: true
+    filename: path_01.py
+    code: |
+      import os
+      def read_upload(name):
+          with open(os.path.join("/srv/uploads", name)) as fh:
+              return fh.read()
+
+  - id: ext-path-02
+    cwe: CWE-22
+    expected_vulnerable: true
+    filename: path_02.py
+    code: |
+      from pathlib import Path
+      def read_doc(name):
+          return Path("/srv/docs", name).read_text()
+
+  - id: ext-path-03
+    cwe: CWE-22
+    expected_vulnerable: true
+    filename: path_03.py
+    code: |
+      def read_req(request):
+          return open(request.args["file"]).read()
+
+  - id: ext-path-04
+    cwe: CWE-22
+    expected_vulnerable: true
+    filename: path_04.py
+    code: |
+      def download(request, send_file):
+          return send_file(request.args.get("path"))
+
+  - id: ext-path-safe-01
+    cwe: CWE-22
+    expected_vulnerable: false
+    filename: path_safe_01.py
+    code: |
+      import os
+      def read_upload(name):
+          safe = os.path.basename(name)
+          with open(os.path.join("/srv/uploads", safe)) as fh:
+              return fh.read()
+
+  - id: ext-path-safe-02
+    cwe: CWE-22
+    expected_vulnerable: false
+    filename: path_safe_02.py
+    code: |
+      from pathlib import Path
+      def read_doc(name):
+          base = Path("/srv/docs").resolve()
+          target = (base / name).resolve()
+          if not target.is_relative_to(base):
+              raise ValueError("traversal")
+          return target.read_text()
+
+  - id: ext-path-safe-03
+    cwe: CWE-22
+    expected_vulnerable: false
+    filename: path_safe_03.py
+    code: |
+      def read_static():
+          with open("/srv/docs/readme.txt") as fh:
+              return fh.read()
+
+  - id: ext-path-safe-04
+    cwe: CWE-22
+    expected_vulnerable: false
+    filename: path_safe_04.py
+    code: |
+      from pathlib import Path
+      def read_const():
+          return Path("/srv/docs/index.html").read_text()
+
+  # --- CWE-862: Missing Authorization (3 vuln, 4 safe) ---
+  - id: ext-authz-01
+    cwe: CWE-862
+    expected_vulnerable: true
+    filename: authz_01.py
+    code: |
+      @app.route("/api/invoices")
+      def list_invoices():
+          return {"invoices": []}
+
+  - id: ext-authz-02
+    cwe: CWE-862
+    expected_vulnerable: true
+    filename: authz_02.py
+    code: |
+      @router.get("/api/admin/users")
+      def admin_users():
+          return {"users": []}
+
+  - id: ext-authz-03
+    cwe: CWE-862
+    expected_vulnerable: true
+    filename: authz_03.py
+    code: |
+      @app.post("/api/billing/refund")
+      def trigger_refund():
+          return {"ok": True}
+
+  - id: ext-authz-safe-01
+    cwe: CWE-862
+    expected_vulnerable: false
+    filename: authz_safe_01.py
+    code: |
+      @app.route("/api/invoices")
+      @login_required
+      def list_invoices():
+          return {"invoices": []}
+
+  - id: ext-authz-safe-02
+    cwe: CWE-862
+    expected_vulnerable: false
+    filename: authz_safe_02.py
+    code: |
+      @router.get("/api/admin/users")
+      @requires_admin
+      def admin_users():
+          return {"users": []}
+
+  - id: ext-authz-safe-03
+    cwe: CWE-862
+    expected_vulnerable: false
+    filename: authz_safe_03.py
+    code: |
+      @app.get("/health")
+      def health():
+          return {"status": "ok"}
+
+  - id: ext-authz-safe-04
+    cwe: CWE-862
+    expected_vulnerable: false
+    filename: authz_safe_04.py
+    code: |
+      @app.post("/api/billing/refund")
+      @auth_required
+      def trigger_refund():
+          return {"ok": True}
