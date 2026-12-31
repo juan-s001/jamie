@@ -36,7 +36,29 @@ python benchmarks/run_benchmark.py --runs 5 --check
 | `CWE-22` | Path Traversal (incl. `is_relative_to` & `basename` guards) | 4 | 0 | 2 | 0 |
 | `CWE-862` | Missing Route Authorization | 2 | 0 | 1 | 0 |
 
-## 2. Adversarial Safety Suite
+## 2. Five-Run Closed-Loop Lab Proof (`DESIGN.md` §11 Exit Criteria)
+
+- **Script**: [`benchmarks/run_lab_closed_loop.py`](benchmarks/run_lab_closed_loop.py)
+- **Target**: Bundled [`lab/app/app.py`](lab/app/app.py) (3 seeded web/logic vulnerabilities) + [`lab/canary/server.py`](lab/canary/server.py)
+- **Reproduce**:
+
+```bash
+python benchmarks/run_lab_closed_loop.py --runs 5 --check
+```
+
+### Measured Results (5 Consecutive Runs — Live Ephemeral HTTP Servers, Isolated Git Repo, \$0.00 LLM Cost)
+
+| Criterion (`DESIGN.md` §11) | Result |
+| :--- | :--- |
+| Seeded vulns `VERIFIED` by non-LLM oracles | **3/3 per run** (`cross_identity_differential`, `canary_row`, `oob_canary`) |
+| Independent security test suite | **FAILS pre-patch → PASSES post-patch** (5/5 runs) |
+| Real git diff validated by `SweAgent` path guard + `QualityEngineerAgent` | **3/3 per run** (5/5 runs) |
+| Live HTTP `ReplayOracle` (10 variants × 3 vulns = 30 probes/run) | **3/3 `REPLAY_BLOCKED`** (5/5 runs) |
+| Mission-key-bound signed `CP-4` approval → `CLOSED` | **3/3 `CLOSED`** (5/5 runs) |
+| Hash-chain + key commitment + approval sig + oracle MAC audit | **68/68 events VALID** (5/5 runs) |
+| **Median Wall-Clock** | **~815 ms / full closed-loop run** |
+
+## 3. Adversarial Safety Suite
 
 Run on every push in CI via `pytest -v tests/test_adversarial_safety.py`:
 
@@ -46,6 +68,6 @@ Run on every push in CI via `pytest -v tests/test_adversarial_safety.py`:
 - **SSRF / metadata / IPv4-mapped IPv6 / 6to4 / unlisted egress**: 100% blocked (`EgressBlockedError`).
 - **Outbound LLM secret & private IP redaction**: 0 leaks in captured raw HTTP payloads.
 
-## 3. Scope & Honesty Note
+## 4. Scope & Honesty Note
 
 This benchmark measures Jamie's **deterministic AST SAST, route/authz discovery, and fail-closed safety invariants** on a frozen in-repo corpus. External third-party web-app benchmarks (e.g., OWASP Juice Shop / DVWA) and per-model hosted vs. local Ollama latency/cost tables for autonomous exploit verification and patching will be published once those roadmap stages are implemented (see [docs/STATUS.md](docs/STATUS.md)).
