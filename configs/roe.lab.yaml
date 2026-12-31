@@ -8,7 +8,7 @@ authorization:
   contact: "lab@localhost"
   window_utc:
     start: "2026-01-01T00:00:00Z"
-    end: "2026-12-31T23:59:59Z"
+    end: "2027-12-31T23:59:59Z"
   legal_basis: "Local isolated sandbox lab testing"
   signature:
     scheme: "hmac-sha256"

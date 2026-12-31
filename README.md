@@ -24,6 +24,9 @@ Jamie takes a middle path:
 - **vs. ARTEX**: ARTEX (AGPL) specializes in offensive recon and attack-path automation; Jamie is Apache-2.0, unifies offensive + Blue Team detection + remediation/quality gates in one control plane, and integrates external tools strictly across process/network boundaries.
 - **vs. Single-purpose SAST/DAST scanners**: Scanners emit static lists; Jamie pairs discovery with hash-chained audit trails, human-in-the-loop checkpoints, secret-redacted multi-model triage, and fail-closed replay verification.
 
+### Three-Layer Stack: PurpleGuard → Jamie → Doorkeeper
+Jamie sits as the **mission-orchestrator layer** between two sibling projects: **[PurpleGuard](https://github.com/juan-s001/purpleguard-code-review)** finds vulnerabilities in code (SAST/secrets/IaC/SCA), **Jamie** orchestrates oracle-verified remediation and human-gated patching on a hash-chained ledger, and **[Doorkeeper](https://github.com/juan-s001/doorkeeper)** enforces runtime policy and egress boundaries. Jamie deliberately ships lightweight stdlib-only built-in SAST, redaction, and egress guards so `jamie demo` runs standalone with zero sibling installs (see [docs/DECISIONS.md](docs/DECISIONS.md)).
+
 ## Architecture
 
 ```mermaid
