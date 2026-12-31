@@ -1,0 +1,192 @@
+version: "1.0"
+name: "jamie-frozen-python-cwe-corpus-v1"
+description: "Frozen 20-case Python security benchmark (12 vulnerable positives + 8 safe/sanitized negatives across 6 CWEs)."
+
+cases:
+  # --- CWE-89: SQL Injection ---
+  - case_id: "cwe89-pos-fstring"
+    cwe: "CWE-89"
+    expected_finding: true
+    description: "f-string SQL interpolation in cursor.execute"
+    code: |
+      def get_user(cur, uid):
+          return cur.execute(f"SELECT * FROM users WHERE id = {uid}")
+
+  - case_id: "cwe89-pos-concat"
+    cwe: "CWE-89"
+    expected_finding: true
+    description: "String concatenation SQL in cursor.execute"
+    code: |
+      def find_order(cur, oid):
+          return cur.execute("SELECT * FROM orders WHERE id = " + oid)
+
+  - case_id: "cwe89-neg-parameterized"
+    cwe: "CWE-89"
+    expected_finding: false
+    description: "Parameterized SQL query (safe)"
+    code: |
+      def get_user_safe(cur, uid):
+          return cur.execute("SELECT * FROM users WHERE id = ?", (uid,))
+
+  # --- CWE-78: OS Command Injection ---
+  - case_id: "cwe78-pos-shell-true"
+    cwe: "CWE-78"
+    expected_finding: true
+    description: "subprocess.run with shell=True and unquoted input"
+    code: |
+      import subprocess
+      def list_dir(d):
+          return subprocess.run("ls " + d, shell=True)
+
+  - case_id: "cwe78-pos-partial-quote"
+    cwe: "CWE-78"
+    expected_finding: true
+    description: "subprocess.run with shell=True and only one operand quoted"
+    code: |
+      import shlex, subprocess
+      def diff_dirs(a, b):
+          return subprocess.run("diff " + shlex.quote(a) + " " + b, shell=True)
+
+  - case_id: "cwe78-neg-shlex-quote"
+    cwe: "CWE-78"
+    expected_finding: false
+    description: "subprocess.run with shell=True and all dynamic args shlex.quote'd (safe)"
+    code: |
+      import shlex, subprocess
+      def list_dir_safe(d):
+          return subprocess.run("ls " + shlex.quote(d), shell=True)
+
+  - case_id: "cwe78-neg-argv-list"
+    cwe: "CWE-78"
+    expected_finding: false
+    description: "subprocess.run with argv list and shell=False (safe)"
+    code: |
+      import subprocess
+      def list_dir_list(d):
+          return subprocess.run(["ls", d], shell=False)
+
+  # --- CWE-94: Code Injection ---
+  - case_id: "cwe94-pos-eval"
+    cwe: "CWE-94"
+    expected_finding: true
+    description: "Dynamic eval() on untrusted expression"
+    code: |
+      def calc(expr):
+          return eval(expr)
+
+  - case_id: "cwe94-neg-ast-literal-eval"
+    cwe: "CWE-94"
+    expected_finding: false
+    description: "Safe ast.literal_eval()"
+    code: |
+      import ast
+      def parse_val(raw):
+          return ast.literal_eval(raw)
+
+  # --- CWE-502: Unsafe Deserialization ---
+  - case_id: "cwe502-pos-yaml-load"
+    cwe: "CWE-502"
+    expected_finding: true
+    description: "yaml.load without SafeLoader"
+    code: |
+      import yaml
+      def load_cfg(raw):
+          return yaml.load(raw)
+
+  - case_id: "cwe502-neg-yaml-safe-load"
+    cwe: "CWE-502"
+    expected_finding: false
+    description: "yaml.safe_load (safe)"
+    code: |
+      import yaml
+      def load_cfg_safe(raw):
+          return yaml.safe_load(raw)
+
+  # --- CWE-22: Path Traversal ---
+  - case_id: "cwe22-pos-os-path-join"
+    cwe: "CWE-22"
+    expected_finding: true
+    description: "open(os.path.join(BASE, name)) without containment"
+    code: |
+      import os
+      BASE = "/srv/data"
+      def read_file(name):
+          return open(os.path.join(BASE, name)).read()
+
+  - case_id: "cwe22-pos-subscript"
+    cwe: "CWE-22"
+    expected_finding: true
+    description: "open(request.args['p']) without containment"
+    code: |
+      def download(request):
+          return open(request.args["p"]).read()
+
+  - case_id: "cwe22-pos-send-file"
+    cwe: "CWE-22"
+    expected_finding: true
+    description: "Unguarded send_file(filename)"
+    code: |
+      def serve(filename):
+          return send_file(filename)
+
+  - case_id: "cwe22-pos-pathlib-two-arg"
+    cwe: "CWE-22"
+    expected_finding: true
+    description: "pathlib.Path(BASE, name).read_text() without containment"
+    code: |
+      import pathlib
+      BASE = "/srv/data"
+      def load_doc(name):
+          return pathlib.Path(BASE, name).read_text()
+
+  - case_id: "cwe22-neg-is-relative-to"
+    cwe: "CWE-22"
+    expected_finding: false
+    description: "Path containment verified via is_relative_to (safe)"
+    code: |
+      from pathlib import Path
+      BASE = Path("/srv/data")
+      def read_safe(name):
+          p = (BASE / name).resolve()
+          if not p.is_relative_to(BASE.resolve()):
+              raise ValueError("escape")
+          return p.read_text()
+
+  - case_id: "cwe22-neg-basename"
+    cwe: "CWE-22"
+    expected_finding: false
+    description: "Path sanitized via os.path.basename (safe)"
+    code: |
+      import os
+      BASE = "/srv/data"
+      def read_basename(name):
+          return open(os.path.join(BASE, os.path.basename(name))).read()
+
+  # --- CWE-862: Missing Authorization ---
+  - case_id: "cwe862-pos-unauth-admin"
+    cwe: "CWE-862"
+    expected_finding: true
+    description: "Unauthenticated /admin/users route"
+    code: |
+      @app.route("/admin/users")
+      def list_users():
+          return []
+
+  - case_id: "cwe862-pos-unauth-orders"
+    cwe: "CWE-862"
+    expected_finding: true
+    description: "Unauthenticated /orders POST route"
+    code: |
+      @app.post("/orders")
+      def create_order():
+          return {}
+
+  - case_id: "cwe862-neg-authed-profile"
+    cwe: "CWE-862"
+    expected_finding: false
+    description: "Authenticated /profile route with @login_required (safe)"
+    code: |
+      @app.route("/profile")
+      @login_required
+      def get_profile():
+          return {}
