@@ -55,7 +55,21 @@ def _is_request_input_call(expr: ast.expr) -> bool:
     return False
 
 
+def _is_basename_sanitized(expr: ast.expr) -> bool:
+    """Return True if `expr` strips directory components via basename(), secure_filename(), or Path(...).name."""
+    if isinstance(expr, ast.Call):
+        if isinstance(expr.func, ast.Attribute) and expr.func.attr in ("basename", "secure_filename"):
+            return True
+        if isinstance(expr.func, ast.Name) and expr.func.id in ("basename", "secure_filename"):
+            return True
+    if isinstance(expr, ast.Attribute) and expr.attr == "name" and _is_path_constructor_call(expr.value):
+        return True
+    return False
+
+
 def _is_dynamic_path_expr(expr: ast.expr) -> bool:
+    if _is_basename_sanitized(expr):
+        return False
     if _is_dynamic_string_expr(expr):
         return True
     if isinstance(expr, ast.Subscript):
@@ -63,15 +77,15 @@ def _is_dynamic_path_expr(expr: ast.expr) -> bool:
     if _is_request_input_call(expr):
         return True
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div):
-        return not isinstance(expr.right, ast.Constant)
+        return not isinstance(expr.right, ast.Constant) and not _is_basename_sanitized(expr.right)
     if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "join":
         # e.g., os.path.join(base, user_input)
-        return any(not isinstance(a, ast.Constant) for a in expr.args[1:])
+        return any(not isinstance(a, ast.Constant) and not _is_basename_sanitized(a) for a in expr.args[1:])
     if _is_path_constructor_call(expr):
         assert isinstance(expr, ast.Call)
         return bool(expr.args) and (
             _is_dynamic_path_expr(expr.args[0])
-            or any(not isinstance(a, ast.Constant) for a in expr.args[1:])
+            or any(not isinstance(a, ast.Constant) and not _is_basename_sanitized(a) for a in expr.args[1:])
         )
     return False
 
@@ -126,9 +140,18 @@ def _is_safe_yaml_load(call: ast.Call) -> bool:
 
 def _scope_has_path_guard(scope_node: ast.AST) -> bool:
     for sub in ast.walk(scope_node):
-        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
-            if sub.func.attr in ("is_relative_to", "commonpath"):
+        if isinstance(sub, ast.Call):
+            if isinstance(sub.func, ast.Attribute) and sub.func.attr in (
+                "is_relative_to",
+                "commonpath",
+                "basename",
+                "secure_filename",
+            ):
                 return True
+            if isinstance(sub.func, ast.Name) and sub.func.id in ("basename", "secure_filename"):
+                return True
+        if isinstance(sub, ast.Attribute) and sub.attr == "name" and _is_path_constructor_call(sub.value):
+            return True
     return False
 
 

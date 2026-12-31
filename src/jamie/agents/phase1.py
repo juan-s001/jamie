@@ -60,12 +60,38 @@ class SecurityEngineerAgent(BaseSpecialistAgent):
             advisory_only=False,
         )
 
+    _PUBLIC_ROUTE_PATHS: frozenset[str] = frozenset(
+        {
+            "/",
+            "/health",
+            "/healthz",
+            "/ready",
+            "/readyz",
+            "/livez",
+            "/metrics",
+            "/login",
+            "/signin",
+            "/logout",
+            "/register",
+            "/signup",
+            "/docs",
+            "/redoc",
+            "/openapi.json",
+            "/favicon.ico",
+        }
+    )
+    _PUBLIC_ROUTE_PREFIXES: tuple[str, ...] = ("/public/", "/static/", "/assets/")
+
+    def _is_public_route(self, route_path: str) -> bool:
+        normalized = route_path.strip().lower()
+        return normalized in self._PUBLIC_ROUTE_PATHS or normalized.startswith(self._PUBLIC_ROUTE_PREFIXES)
+
     def scan_unauthenticated_routes(self, repo_root: Path, *, asset_id: str = "local-repo") -> list[Candidate]:
         self._authorize("repo.search")
         routes: list[RouteInventoryItem] = discover_python_routes(repo_root)
         candidates: list[Candidate] = []
         for route in routes:
-            if not route.has_auth_decorator and route.route_path.startswith("/api/"):
+            if not route.has_auth_decorator and not self._is_public_route(route.route_path):
                 cand = Candidate(
                     finding_id=f"cand-{uuid.uuid4().hex[:8]}",
                     asset_id=asset_id,
