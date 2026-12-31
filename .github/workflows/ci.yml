@@ -11,11 +11,17 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.12"
     steps:
       - name: Checkout SHA-256 repository
         env:
@@ -26,7 +32,7 @@ jobs:
           git fetch --depth 1 origin "${GITHUB_SHA}"
           git checkout --detach FETCH_HEAD
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install Jamie with dev dependencies
@@ -37,5 +43,7 @@ jobs:
           jamie demo --output-dir /tmp/jamie-ci-demo
       - name: Verify frozen CWE benchmark (5-run determinism)
         run: python benchmarks/run_benchmark.py --runs 5 --check
+      - name: Verify 5-run closed-loop lab proof (all 3 predicates + fail-pre/pass-post + replay + CP-4)
+        run: python benchmarks/run_lab_closed_loop.py --runs 5 --check
       - name: Run full pytest and adversarial safety suite
         run: pytest -v

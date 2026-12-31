@@ -2,6 +2,14 @@
 
 All notable changes to Jamie are documented in this file.
 
+## [0.1.7] — 2026-12-31
+
+- Extended `configs/roe.lab.yaml` window through `2027-12-31T23:59:59Z` and added an active-window regression check.
+- Removed blanket wildcard `["*"]` ignores from `purpleguard.toml` (0 findings on full repo self-scan).
+- Added the 3-layer stack narrative (**PurpleGuard → Jamie → Doorkeeper**) in `README.md` and `docs/DECISIONS.md`.
+- Seeded 3 real web/logic vulnerabilities in `lab/app/app.py` (`CWE-639` IDOR, `CWE-862` canary_row missing auth, `CWE-918` loopback OOB callback) and shipped a reproducible 5-run closed-loop lab proof (`benchmarks/run_lab_closed_loop.py`) exercising all 3 non-LLM predicates, fail-pre/pass-post tests, real git diff path guard, 30 live HTTP replay probes/run, signed `CP-4` approvals, and 68/68 MAC-verified audit events.
+- Upgraded CI to `actions/setup-python` v7.1.0 (Node 24 native, zero warnings), added `macos-latest` to the matrix, and gated the 5-run closed-loop lab proof on every push.
+
 ## [0.1.6] — 2026-12-31
 
 - Canonical verbatim Apache-2.0 `LICENSE` text (GitHub SPDX verified as `Apache-2.0`), `pyproject.toml` classifiers, `docs/STATUS.md`, `CHANGELOG.md`, and `README.md` positioning/comparison.
