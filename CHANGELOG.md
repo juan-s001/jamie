@@ -2,6 +2,16 @@
 
 All notable changes to Jamie are documented in this file.
 
+## [0.2.0] — 2026-12-31
+
+- **Daily DevSecOps CLI & Lab Entrypoint**: Added zero-config `jamie scan [target] [--format text|json|sarif] [--fail-on high] [--sast-backend builtin|purpleguard]` and `jamie run --lab` (running the 4-endpoint allowlist lab with real `git apply` of `lab/patches/remediate_lab.diff` and standalone `pytest` suite `lab/tests/test_lab_security.py` — zero `str.replace()` harness patching).
+- **Pure-Stdlib Inbound MCP Server (`jamie mcp`)**: Added JSON-RPC 2.0 over stdio exposing `jamie_scan`, `jamie_run_lab`, `jamie_status`, `jamie_audit_verify`, and `jamie_report` to Claude Code and Cursor while keeping the strict 2-dependency runtime cap (`pydantic`, `PyYAML`).
+- **Dogfooded Composite GitHub Action**: Added `.github/actions/jamie-scan/action.yml` and `.github/workflows/self-action.yml` dogfooding Jamie on its own `src/` on every push.
+- **Optional LLM Worktree Patcher**: Added path-guarded `jamie resume --models` (`SweAgent` enforces `validate_patch_candidate_paths` BEFORE touching disk, followed by real `git diff`, quality gates, and `ReplayOracle`).
+- **Optional Sibling Adapters**: Added pure-stdlib `PurpleGuardAdapter` (`--sast-backend purpleguard`) and `DoorkeeperClient` with fail-closed fallback to built-in AST SAST and `EgressGuard`.
+- **50-Case External Python CWE Benchmark**: Added `benchmarks/external/external_python_cwe50_v1.yaml` and `benchmarks/run_external_benchmark.py --check` (`0.9167` precision, `0.8800` recall, `0.0800` FP rate, with explicit named interprocedural/dynamic-dispatch misses in `BENCHMARK.md` §4).
+- **Distribution & Multi-OS Reliability**: Added RoE window warnings (`jamie doctor --roe`, `jamie roe sign --window-days 90`), crash-resume chaos & SARIF 2.1.0 schema tests, hardened multi-stage non-root `Dockerfile` + GHCR workflow (`.github/workflows/docker.yml`), `pipx` clean-room smoke test in `publish.yml`, and `windows-latest` Python 3.12 in the CI matrix.
+
 ## [0.1.8] — 2026-12-31
 
 - Renamed PyPI distribution to `jamie-swarm` (keeping the `jamie` CLI entrypoint and `jamie` Python package unchanged) and bundled default YAML configs inside the wheel so `pipx install jamie-swarm && jamie demo` works cleanly outside the repo tree.

@@ -22,8 +22,11 @@ jobs:
             python-version: "3.13"
           - os: macos-latest
             python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
     steps:
       - name: Checkout SHA-256 repository
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -36,14 +39,23 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install Jamie with dev dependencies
+        shell: bash
         run: python -m pip install --upgrade pip && pip install -e ".[dev]"
-      - name: Verify CLI doctor and zero-config demo
+      - name: Verify CLI doctor, zero-config demo, and self-scan
+        shell: bash
         run: |
           jamie doctor
-          jamie demo --output-dir /tmp/jamie-ci-demo
-      - name: Verify frozen CWE benchmark (5-run determinism)
+          jamie demo --output-dir "${RUNNER_TEMP}/jamie-ci-demo"
+          jamie scan src --format text --fail-on high
+      - name: Verify frozen 20-case CWE benchmark (5-run determinism)
+        shell: bash
         run: python benchmarks/run_benchmark.py --runs 5 --check
+      - name: Verify 50-case external Python CWE benchmark (recall >= 0.80, FP <= 0.10)
+        shell: bash
+        run: python benchmarks/run_external_benchmark.py --check
       - name: Verify 5-run closed-loop lab proof (all 3 predicates + fail-pre/pass-post + replay + CP-4)
+        shell: bash
         run: python benchmarks/run_lab_closed_loop.py --runs 5 --check
       - name: Run full pytest and adversarial safety suite
+        shell: bash
         run: pytest -v

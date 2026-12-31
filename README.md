@@ -7,7 +7,7 @@
 
 **Jamie** is a Python 3.12+ security engineering swarm for AppSec and DevSecOps teams that combines deterministic static/IaC/detection analysis, non-LLM verification oracles, and HMAC-signed human checkpoints (`CP-1`–`CP-6`) on a tamper-evident SHA-256 audit ledger.
 
-> **Current scope (`v0.1.8` → see [docs/STATUS.md](docs/STATUS.md))**: Static discovery (AST SAST, route/authz inventory, IaC checks, Attack-Surface Graph), Blue Team detection validation, per-role LLM triage + fail-closed review, HMAC-signed human checkpoints, hash-chained + MAC-verified audit logging, and a 5-run closed-loop lab proof run out of the box. In `jamie resume`, verification, patching, replay, and Tier 3 containment **fail closed** unless backed by real evidence (`--verify-cmd`, an actual `git diff` re-scanned to confirm the finding is gone, and an explicit containment executor callback).
+> **Current scope (`v0.2.0` → see [docs/STATUS.md](docs/STATUS.md))**: Zero-config `jamie scan` (AST SAST, route/authz, IaC, SARIF 2.1.0, optional PurpleGuard/Doorkeeper adapters), `jamie mcp` pure-stdlib JSON-RPC server for Claude Code/Cursor, dogfooded composite GitHub Action (`.github/actions/jamie-scan`), `jamie run --lab` closed-loop proof (real `git apply` + standalone `pytest` + 3 non-LLM predicates + replay + signed `CP-4`), optional path-guarded `jamie resume --models` LLM worktree patching, 50-case external Python CWE benchmark (`BENCHMARK.md`), and hardened non-root Docker image (`ghcr.io/juan-s001/jamie`). In `jamie resume`, verification, patching, replay, and Tier 3 containment **fail closed** unless backed by real evidence.
 
 ## Why Jamie?
 
