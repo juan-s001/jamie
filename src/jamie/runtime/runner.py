@@ -137,7 +137,9 @@ def run_mission(
                 f"Target repository {resolved_target} is outside authorized roe.scope.repos ({roe.scope.repos})"
             )
 
-    default_configs = configs_dir or (Path(__file__).resolve().parents[3] / "configs")
+    repo_configs = Path(__file__).resolve().parents[3] / "configs"
+    pkg_configs = Path(__file__).resolve().parents[1] / "bundled_configs"
+    default_configs = configs_dir or (repo_configs if (repo_configs / "core").is_dir() else pkg_configs)
     agent_specs: dict[str, AgentSpec] = (
         load_agent_specs(default_configs, enabled_optional=roe.autonomy.optional_agents)
         if (default_configs / "core").is_dir()

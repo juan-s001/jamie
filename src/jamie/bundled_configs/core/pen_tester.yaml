@@ -1,0 +1,9 @@
+version: "1.0"
+agent_id: "pen_tester"
+kind: "core"
+advisory_only: false
+model_profile: "deep_reasoning"
+wakes_on: ["CANDIDATE_CREATED", "PATCH_CANDIDATE_CREATED"]
+allowed_tools: ["repo.read", "gateway.http", "oracle.verify", "blackboard.read"]
+max_turns: 12
+description: "Verification and replay specialist operating strictly through PolicyEngine and oracles."

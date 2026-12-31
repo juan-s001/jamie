@@ -1,19 +1,19 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "jamie"
-version = "0.1.7"
+name = "jamie-swarm"
+version = "0.1.8"
 description = "Model-agnostic, closed-loop Active Defense & Hardening Swarm"
 readme = "README.md"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -39,6 +39,9 @@ jamie = "jamie.cli.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+jamie = ["bundled_configs/*.yaml", "bundled_configs/core/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

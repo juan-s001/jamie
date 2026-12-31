@@ -1,0 +1,9 @@
+version: "1.0"
+agent_id: "swe_agent"
+kind: "core"
+advisory_only: false
+model_profile: "code_precision"
+wakes_on: ["REMEDIATION_SPEC_CREATED", "TEST_SUITE_PATCH_CREATED"]
+allowed_tools: ["repo.read", "repo.search", "worktree.edit", "oracle.test", "blackboard.read"]
+max_turns: 16
+description: "Scoped source-code remediation engineer operating in isolated git worktrees."

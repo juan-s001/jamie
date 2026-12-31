@@ -2,6 +2,11 @@
 
 All notable changes to Jamie are documented in this file.
 
+## [0.1.8] — 2026-12-31
+
+- Renamed PyPI distribution to `jamie-swarm` (keeping the `jamie` CLI entrypoint and `jamie` Python package unchanged) and bundled default YAML configs inside the wheel so `pipx install jamie-swarm && jamie demo` works cleanly outside the repo tree.
+- Added SHA-pinned `.github/workflows/publish.yml` with clean-room wheel smoke tests and PyPI Trusted Publishing (OIDC).
+
 ## [0.1.7] — 2026-12-31
 
 - Extended `configs/roe.lab.yaml` window through `2027-12-31T23:59:59Z` and added an active-window regression check.

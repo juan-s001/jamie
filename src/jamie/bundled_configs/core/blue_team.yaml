@@ -1,0 +1,9 @@
+version: "1.0"
+agent_id: "blue_team"
+kind: "core"
+advisory_only: false
+model_profile: "deep_reasoning"
+wakes_on: ["FINDING_VERIFIED", "PATCH_CANDIDATE_CREATED"]
+allowed_tools: ["repo.read_file", "repo.search", "blackboard.read", "detection.replay_rule"]
+max_turns: 12
+description: "Detection-as-Code authoring, telemetry rule verification against benign corpora, and alert triage."

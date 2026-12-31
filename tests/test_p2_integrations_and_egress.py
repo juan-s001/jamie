@@ -54,7 +54,7 @@ def test_supply_chain_engineer_sbom_and_workflow_sha_audit(tmp_path: Path) -> No
     sc = SupplyChainEngineerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)
 
     sbom = sc.generate_sbom(REPO_ROOT / "pyproject.toml")
-    assert sbom.project_name == "jamie"
+    assert sbom.project_name == "jamie-swarm"
     assert len(sbom.dependencies) == 2
 
     # Repo's own CI workflow must be SHA-pinned with 0 findings

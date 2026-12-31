@@ -132,15 +132,22 @@ Three additional specialists are included as **opt-in YAML configs** (off by def
 You'll need **Python 3.12+** (Linux, macOS, or Windows via WSL2). Docker is optional for deterministic discovery and required only for container sandboxes.
 
 ```bash
-git clone https://github.com/juan-s001/jamie.git && cd jamie
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+# Install from PyPI (or use `pip install jamie-swarm`)
+pipx install jamie-swarm
 
 # 1. Verify local environment
 jamie doctor
 
-# 2. Run the zero-config deterministic demo against the bundled lab
+# 2. Run the zero-config deterministic demo
 jamie demo --output-dir ./jamie-demo-out
+```
+
+Or install from source for development:
+
+```bash
+git clone https://github.com/juan-s001/jamie.git && cd jamie
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
 ```
 
 Expected output:
