@@ -36,6 +36,8 @@ class IaCOracle:
             name = path.name
             if name == "Dockerfile" or name.startswith("Dockerfile."):
                 findings.extend(self._scan_dockerfile(path, rel))
+            elif self._is_compose_file(name):
+                findings.extend(self._scan_docker_compose(path, rel))
             elif path.suffix in (".yaml", ".yml"):
                 findings.extend(self._scan_k8s_yaml(path, rel))
             elif path.suffix == ".tf":
@@ -148,4 +150,114 @@ class IaCOracle:
                         message="Terraform CIDR block allows unrestricted 0.0.0.0/0 access.",
                     )
                 )
+        return findings
+
+    @staticmethod
+    def _is_compose_file(name: str) -> bool:
+        low = name.lower()
+        return (low.startswith("docker-compose") or low.startswith("compose")) and low.endswith((".yml", ".yaml"))
+
+    def _scan_docker_compose(self, path: Path, rel: str) -> list[IaCFinding]:
+        findings: list[IaCFinding] = []
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8", errors="replace"))
+        except yaml.YAMLError:
+            return findings
+        if not isinstance(doc, dict):
+            return findings
+        services = doc.get("services")
+        if not isinstance(services, dict):
+            return findings
+        for svc_name, svc in services.items():
+            if not isinstance(svc, dict):
+                continue
+            findings.extend(self._check_compose_env(rel, str(svc_name), svc.get("environment")))
+            findings.extend(self._check_compose_ports(rel, str(svc_name), svc.get("ports")))
+            findings.extend(self._check_compose_hardening(rel, str(svc_name), svc))
+        return findings
+
+    @staticmethod
+    def _check_compose_env(rel: str, svc_name: str, env: Any) -> list[IaCFinding]:
+        items: list[tuple[str, str]] = []
+        if isinstance(env, dict):
+            items = [(str(k), "" if v is None else str(v)) for k, v in env.items()]
+        elif isinstance(env, list):
+            for entry in env:
+                if isinstance(entry, str) and "=" in entry:
+                    k, v = entry.split("=", 1)
+                    items.append((k, v))
+        secret_tokens = ("KEY", "SECRET", "TOKEN", "PASSWORD")
+        findings: list[IaCFinding] = []
+        for k, v in items:
+            upper_k = k.upper()
+            if not any(tok in upper_k for tok in secret_tokens):
+                continue
+            if v.strip() == "" or re.fullmatch(r"\$\{[^}]+:-?\}", v.strip()):
+                findings.append(
+                    IaCFinding(
+                        rule_id="IAC-COMPOSE-001",
+                        severity="high",
+                        file_path=rel,
+                        line_number=1,
+                        message=f"Service {svc_name!r} sets secret env {k!r} with an empty default.",
+                    )
+                )
+        return findings
+
+    @staticmethod
+    def _check_compose_ports(rel: str, svc_name: str, ports: Any) -> list[IaCFinding]:
+        if not isinstance(ports, list):
+            return []
+        findings: list[IaCFinding] = []
+        for entry in ports:
+            spec = str(entry).strip()
+            parts = spec.split(":")
+            is_exposed = len(parts) == 2 or (len(parts) == 3 and parts[0] not in ("127.0.0.1", "::1", "[::1]", "localhost"))
+            if is_exposed:
+                findings.append(
+                    IaCFinding(
+                        rule_id="IAC-COMPOSE-002",
+                        severity="high",
+                        file_path=rel,
+                        line_number=1,
+                        message=f"Service {svc_name!r} publishes port {spec!r} on a non-loopback interface.",
+                    )
+                )
+        return findings
+
+    @staticmethod
+    def _check_compose_hardening(rel: str, svc_name: str, svc: dict[str, Any]) -> list[IaCFinding]:
+        findings: list[IaCFinding] = []
+        if svc.get("read_only") is not True:
+            findings.append(
+                IaCFinding(
+                    rule_id="IAC-COMPOSE-003",
+                    severity="medium",
+                    file_path=rel,
+                    line_number=1,
+                    message=f"Service {svc_name!r} does not set read_only: true.",
+                )
+            )
+        cap_drop = [str(c).upper() for c in (svc.get("cap_drop") or [])] if isinstance(svc.get("cap_drop"), list) else []
+        if "ALL" not in cap_drop:
+            findings.append(
+                IaCFinding(
+                    rule_id="IAC-COMPOSE-004",
+                    severity="medium",
+                    file_path=rel,
+                    line_number=1,
+                    message=f"Service {svc_name!r} does not drop all Linux capabilities (cap_drop: [ALL]).",
+                )
+            )
+        sec_opt = [str(o).lower() for o in (svc.get("security_opt") or [])] if isinstance(svc.get("security_opt"), list) else []
+        if not any("no-new-privileges" in o for o in sec_opt):
+            findings.append(
+                IaCFinding(
+                    rule_id="IAC-COMPOSE-005",
+                    severity="medium",
+                    file_path=rel,
+                    line_number=1,
+                    message=f"Service {svc_name!r} does not enable security_opt: [no-new-privileges:true].",
+                )
+            )
         return findings

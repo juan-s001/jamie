@@ -53,10 +53,20 @@ def _collect_findings_summary(blackboard: Blackboard, mission_id: str) -> dict[s
     return findings
 
 
+def _collect_hotspots(blackboard: Blackboard, mission_id: str) -> list[dict[str, Any]]:
+    hotspots: list[dict[str, Any]] = []
+    for ev in blackboard.list_events(mission_id=mission_id):
+        if ev.event_type in (EventType.ORACLE_PASSED, EventType.ORACLE_FAILED):
+            if ev.payload.get("kind") == "quality_gate" and isinstance(ev.payload.get("hotspots"), list):
+                hotspots = list(ev.payload["hotspots"])
+    return hotspots
+
+
 def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdown") -> str:
     """Export mission findings and audit summary in `markdown`, `json`, or `sarif` (2.1.0)."""
     findings_map = _collect_findings_summary(blackboard, mission_id)
     findings = list(findings_map.values())
+    hotspots = _collect_hotspots(blackboard, mission_id)
     hash_ok, hash_err = _verify_chain_status(blackboard)
 
     if fmt == "json":
@@ -66,6 +76,7 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
                 "audit_chain_valid": hash_ok,
                 "audit_chain_error": hash_err,
                 "findings": findings,
+                "complexity_hotspots": hotspots,
             },
             indent=2,
         )
@@ -124,6 +135,7 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
             "",
             f"- **Audit Hash Chain**: {'VALID' if hash_ok else f'INVALID ({hash_err})'}",
             f"- **Total Findings**: {len(findings)}",
+            f"- **Complexity Hotspots**: {len(hotspots)}",
             "",
             "| Finding ID | State | Reviewer | CWE | Location | Title |",
             "| :--- | :--- | :--- | :--- | :--- | :--- |",
@@ -138,6 +150,21 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
                 f"| `{f['finding_id']}` | `{f['state']}` | `{rev}` | `{f.get('cwe') or '-'}` | "
                 f"`{f['file_path']}:{f['line_start']}` | {f['title']} |"
             )
+        if hotspots:
+            lines.extend(
+                [
+                    "",
+                    "## Complexity Hotspots (Top 15)",
+                    "",
+                    "| CC | Function | Location |",
+                    "| ---: | :--- | :--- |",
+                ]
+            )
+            for h in hotspots[:15]:
+                lines.append(
+                    f"| `{h.get('cc', 0)}` | `{h.get('function_name', '?')}` | "
+                    f"`{h.get('file_path', '?')}:{h.get('line_number', 1)}` |"
+                )
         return "\n".join(lines) + "\n"
 
     raise ValueError(f"Unsupported report format: {fmt!r} (expected markdown, json, or sarif)")

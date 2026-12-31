@@ -291,4 +291,8 @@ def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
                     )
                 )
 
+        from jamie.agents.sast_rules import run_registered_rules
+
+        findings.extend(run_registered_rules(rel, tree, StaticFinding))
+
     return findings

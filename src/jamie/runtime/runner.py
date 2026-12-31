@@ -31,6 +31,7 @@ class MissionRunSummary(StrictModel):
     iac_findings: int
     prioritized_endpoints: list[str]
     quality_passed: bool
+    complexity_hotspots: list[str] = []
     detection_rules_passed: int = 0
     llm_calls: int
     llm_cost_usd: float
@@ -204,7 +205,29 @@ def run_mission(
             policy=policy,
             oracle_secret=oracle_secret,
         )
-        quality_ok = qe.run_quality_gates(files=py_files).passed if py_files else True
+        quality_report = (
+            qe.run_quality_gates(files=py_files, base_dir=resolved_target) if py_files else None
+        )
+        quality_ok = quality_report.passed if quality_report is not None else True
+        hotspot_labels: list[str] = []
+        if quality_report is not None and quality_report.hotspots:
+            from jamie.graph.surface import SurfaceEdge, SurfaceNode
+
+            for h in quality_report.hotspots[:15]:
+                label = f"{h.file_path}:{h.function_name}(cc={h.cc})"
+                hotspot_labels.append(label)
+                if resolved_target.exists():
+                    hid = f"hotspot:{h.file_path}:{h.function_name}"
+                    graph.add_node(
+                        SurfaceNode(
+                            node_id=hid,
+                            kind="hotspot",
+                            label=label,
+                            priority=round(min(10.0, h.cc / 10.0), 2),
+                            metadata={"line": h.line_number, "cc": h.cc},
+                        )
+                    )
+                    graph.add_edge(SurfaceEdge(src="svc:app", dst=hid, relation="exposes"))
 
         # 2. Blue Team Detection-as-Code validation stage against external telemetry corpus
         blue = BlueTeamAgent(
@@ -353,6 +376,7 @@ def run_mission(
             iac_findings=iac_count,
             prioritized_endpoints=prioritized,
             quality_passed=quality_ok,
+            complexity_hotspots=hotspot_labels,
             detection_rules_passed=detection_passed,
             llm_calls=llm_calls,
             llm_cost_usd=round(llm_cost, 6),
