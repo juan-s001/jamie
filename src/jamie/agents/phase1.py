@@ -114,12 +114,23 @@ class SecurityEngineerAgent(BaseSpecialistAgent):
                 candidates.append(cand)
         return candidates
 
-    def scan_repository(self, repo_root: Path, *, asset_id: str = "local-repo") -> list[Candidate]:
-        """Run both AST route/authz inventory and AST static security checks (CWE-89/78/94/502)."""
+    def scan_repository(
+        self,
+        repo_root: Path,
+        *,
+        asset_id: str = "local-repo",
+        sast_backend: str = "builtin",
+    ) -> list[Candidate]:
+        """Run both AST route/authz inventory and SAST checks (builtin AST or PurpleGuard adapter)."""
+        from jamie.adapters.purpleguard import PurpleGuardAdapter
         from jamie.agents.ast_sast import scan_python_ast_sast
 
         candidates = self.scan_unauthenticated_routes(repo_root, asset_id=asset_id)
-        for sf in scan_python_ast_sast(repo_root):
+        if sast_backend == "purpleguard":
+            static_findings, _used = PurpleGuardAdapter().scan_with_fallback(repo_root)
+        else:
+            static_findings = scan_python_ast_sast(repo_root)
+        for sf in static_findings:
             cand = Candidate(
                 finding_id=f"cand-{uuid.uuid4().hex[:8]}",
                 asset_id=asset_id,
@@ -127,7 +138,7 @@ class SecurityEngineerAgent(BaseSpecialistAgent):
                 file_path=sf.file_path,
                 cwe=sf.cwe,
                 title=sf.title,
-                source_tool="ast_sast",
+                source_tool="purpleguard" if sast_backend == "purpleguard" else "ast_sast",
                 line_number=sf.line_number,
                 severity=sf.severity,
                 summary=sf.summary,
