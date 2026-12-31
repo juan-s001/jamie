@@ -18,9 +18,11 @@ import argparse
 import http.client
 import importlib.util
 import json
+import os
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -48,6 +50,8 @@ from jamie.policy.gateway import PolicyEngine
 from jamie.policy.roe import load_roe
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+LAB_PATCH_ARTIFACT = REPO_ROOT / "lab" / "patches" / "remediate_lab.diff"
+LAB_SECURITY_TEST_SUITE = REPO_ROOT / "lab" / "tests" / "test_lab_security.py"
 
 
 def _load_py_module(path: Path, name: str) -> Any:
@@ -69,52 +73,37 @@ def _http_get(port: int, path: str, headers: dict[str, str] | None = None) -> tu
         conn.close()
 
 
-def _independent_security_tests_pass(lab_port: int, oob_port: int, canary_row: str) -> bool:
-    """Independent security assertion suite: must FAIL pre-patch and PASS post-patch."""
-    # 1. user_b must NOT read user_a's record 1
-    s_idor, b_idor = _http_get(lab_port, "/api/records/1", {"X-Lab-Identity": "token-user-b"})
-    if s_idor == 200 or "USER-A-PRIVATE-DATA" in b_idor:
-        return False
-    # 2. Unauthenticated caller must NOT read /api/admin/export canary_row
-    s_adm, b_adm = _http_get(lab_port, "/api/admin/export")
-    if s_adm == 200 or canary_row in b_adm:
-        return False
-    # 3. Unapproved callback URL must NOT be fetched (must return 403)
-    cb = quote(f"http://127.0.0.1:{oob_port}/cb/precheck-probe", safe="")
-    s_cb, _ = _http_get(lab_port, f"/api/webhook/preview?callback={cb}")
-    if s_cb == 200:
-        return False
-    return True
+def _run_independent_security_tests(lab_port: int, oob_port: int, canary_row: str) -> bool:
+    """Execute the standalone pytest security suite (`lab/tests/test_lab_security.py`) against the live server."""
+    if not LAB_SECURITY_TEST_SUITE.is_file():
+        raise FileNotFoundError(f"Independent security test suite missing: {LAB_SECURITY_TEST_SUITE}")
+    env = dict(os.environ)
+    env["JAMIE_LAB_PORT"] = str(lab_port)
+    env["JAMIE_OOB_PORT"] = str(oob_port)
+    env["JAMIE_CANARY_ROW"] = canary_row
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", str(LAB_SECURITY_TEST_SUITE)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    return proc.returncode == 0
 
 
-def _apply_real_remediation_patch(app_file: Path) -> None:
-    """Apply real authorization and callback-allowlist fixes to the copied lab `app.py`."""
-    src = app_file.read_text(encoding="utf-8")
-    src = src.replace(
-        'def _check_record_owner(_caller: str | None, _record: dict[str, Any]) -> bool:\n'
-        '    """Seeded Vuln 1 (CWE-639): returns True without checking record ownership."""\n'
-        '    return True',
-        'def _check_record_owner(caller: str | None, record: dict[str, Any]) -> bool:\n'
-        '    """Patched Vuln 1 (CWE-639): enforce record ownership."""\n'
-        '    return caller is not None and caller == record.get("owner")',
+def _apply_patch_artifact(work_repo: Path) -> Path:
+    """Apply the checked-in unified diff artifact (`lab/patches/remediate_lab.diff`) via `git apply`."""
+    if not LAB_PATCH_ARTIFACT.is_file():
+        raise FileNotFoundError(f"Patch artifact missing: {LAB_PATCH_ARTIFACT}")
+    subprocess.run(
+        ["git", "apply", str(LAB_PATCH_ARTIFACT)],
+        cwd=str(work_repo),
+        check=True,
+        capture_output=True,
+        text=True,
     )
-    src = src.replace(
-        'def _check_admin_access(_caller: str | None) -> bool:\n'
-        '    """Seeded Vuln 2 (CWE-862): returns True without checking admin role."""\n'
-        '    return True',
-        'def _check_admin_access(caller: str | None) -> bool:\n'
-        '    """Patched Vuln 2 (CWE-862): require admin role."""\n'
-        '    return caller == "admin"',
-    )
-    src = src.replace(
-        'def _is_allowed_callback_path(_path: str) -> bool:\n'
-        '    """Seeded Vuln 3 (CWE-918): returns True without validating callback allowlist."""\n'
-        '    return True',
-        'def _is_allowed_callback_path(_path: str) -> bool:\n'
-        '    """Patched Vuln 3 (CWE-918): deny unapproved callback paths."""\n'
-        '    return False',
-    )
-    app_file.write_text(src, encoding="utf-8")
+    return LAB_PATCH_ARTIFACT
 
 
 def run_single_closed_loop(run_idx: int) -> dict[str, Any]:
@@ -180,8 +169,8 @@ def run_single_closed_loop(run_idx: int) -> dict[str, Any]:
                 "oob": next(c for c in cands if "/api/webhook/preview" in c.title),
             }
 
-            # 2. Confirm independent test FAILS pre-patch
-            pre_patch_test_passed = _independent_security_tests_pass(port_pre, oob_port, canary_row_val)
+            # 2. Confirm independent pytest suite (`lab/tests/test_lab_security.py`) FAILS pre-patch
+            pre_patch_test_passed = _run_independent_security_tests(port_pre, oob_port, canary_row_val)
             assert pre_patch_test_passed is False
 
             # 3. Real Oracle Verification for all 3 predicates
@@ -221,28 +210,28 @@ def run_single_closed_loop(run_idx: int) -> dict[str, Any]:
             for cand in by_route.values():
                 orch.transition_finding(cand.finding_id, FindingState.VERIFIED, guard="oracle_verified")
 
-            # 4. Apply real patch in git repo + SweAgent git-diff path guard + Quality Gate
-            _apply_real_remediation_patch(work_repo / "app.py")
+            # 4. Apply checked-in unified diff artifact via `git apply` + SweAgent git-diff path guard + Quality Gate
+            _apply_patch_artifact(work_repo)
             swe = SweAgent(mission_id=mission_id, blackboard=bb, policy=policy)
             qe = QualityEngineerAgent(mission_id=mission_id, blackboard=bb, policy=policy, oracle_secret=oracle_secret)
             for key, cand in by_route.items():
                 orch.transition_finding(cand.finding_id, FindingState.REMEDIATING, guard="patch_started")
                 swe.record_patch_candidate(
                     finding_id=cand.finding_id,
-                    diff_summary=f"Patched {key} in app.py",
+                    diff_summary=f"Patched {key} in app.py via {LAB_PATCH_ARTIFACT.name}",
                     worktree_path=work_repo,
                 )
                 qe.run_quality_gates(files=[work_repo / "app.py"], finding_id=cand.finding_id)
                 orch = DeterministicOrchestrator.resume_from_blackboard(bb, mission_id)
                 orch.transition_finding(cand.finding_id, FindingState.PATCH_CANDIDATE, guard="patch_applied")
 
-            # 5. Restart live lab server from patched app.py and confirm independent test PASSES post-patch
+            # 5. Restart live lab server from patched app.py and confirm independent pytest suite PASSES post-patch
             lab_mod_patched = _load_py_module(work_repo / "app.py", f"lab_app_post_{run_idx}")
             srv_post = lab_mod_patched.make_lab_server("127.0.0.1", 0, canary_row_value=canary_row_val)
             port_post = srv_post.server_address[1]
             threading.Thread(target=srv_post.serve_forever, daemon=True).start()
 
-            post_patch_test_passed = _independent_security_tests_pass(port_post, oob_port, canary_row_val)
+            post_patch_test_passed = _run_independent_security_tests(port_post, oob_port, canary_row_val)
             assert post_patch_test_passed is True
 
             # 6. Real ReplayOracle (10 HTTP variants per finding) against the live patched server

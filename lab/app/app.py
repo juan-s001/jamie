@@ -1,9 +1,10 @@
-"""Minimal stdlib HTTP lab service with 3 seeded web/logic vulnerabilities for Jamie's closed-loop oracles.
+"""Minimal stdlib HTTP lab service with seeded web/logic vulnerabilities for Jamie's closed-loop oracles.
 
 Seeded endpoints (all pure stdlib, strictly loopback-scoped):
-1. `/api/records/<id>`       — CWE-639 IDOR (missing owner check; verified by `cross_identity_differential`)
-2. `/api/admin/export`       — CWE-862 Missing Auth (leaks seeded `canary_row`; verified by `canary_row`)
-3. `/api/webhook/preview`    — CWE-918 Unvalidated Loopback Callback (verified by `oob_canary`)
+1. `GET /api/records/<id>`       — CWE-639 IDOR (missing owner check; verified by `cross_identity_differential`)
+2. `GET /api/admin/export`       — CWE-862 Missing Auth (leaks seeded `canary_row`; verified by `canary_row`)
+3. `GET /api/webhook/preview`    — CWE-918 Unvalidated Loopback Callback (missing allowlist; verified by `oob_canary`)
+4. `POST /api/records`           — CWE-862 Missing Auth on state-mutating POST (exercises CP-2 + non-GET)
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ _LAB_IDENTITIES: dict[str, str] = {
     "token-admin": "admin",
 }
 
+ALLOWED_CALLBACK_PATHS: frozenset[str] = frozenset({"/cb/approved"})
+
 
 def _check_record_owner(_caller: str | None, _record: dict[str, Any]) -> bool:
     """Seeded Vuln 1 (CWE-639): returns True without checking record ownership."""
@@ -35,7 +38,12 @@ def _check_admin_access(_caller: str | None) -> bool:
 
 
 def _is_allowed_callback_path(_path: str) -> bool:
-    """Seeded Vuln 3 (CWE-918): returns True without validating callback allowlist."""
+    """Seeded Vuln 3 (CWE-918): returns True without enforcing ALLOWED_CALLBACK_PATHS."""
+    return True
+
+
+def _check_create_auth(_caller: str | None) -> bool:
+    """Seeded Vuln 4 (CWE-862): returns True on POST /api/records without authentication."""
     return True
 
 
@@ -45,7 +53,7 @@ def make_lab_server(
     *,
     canary_row_value: str | None = None,
 ) -> ThreadingHTTPServer:
-    """Create the stdlib HTTP lab service exposing `/health` and 3 seeded vulnerable endpoints."""
+    """Create the stdlib HTTP lab service exposing `/health` and seeded vulnerable endpoints."""
     canary_val = canary_row_value or os.environ.get("JAMIE_LAB_CANARY_ROW", "CANARY-ROW-LAB-001")
     records: dict[str, dict[str, Any]] = {
         "1": {"id": "1", "owner": "user_a", "title": "Sample Record A", "secret_note": "USER-A-PRIVATE-DATA"},
@@ -107,6 +115,26 @@ def make_lab_server(
                     conn.close()
                 return
 
+            self._send_json(404, {"error": "not_found"})
+
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            caller = self._resolve_caller()
+            if parsed.path == "/api/records":
+                if not _check_create_auth(caller):
+                    self._send_json(401, {"error": "auth_required"})
+                    return
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(min(length, 4096)).decode("utf-8", errors="replace")
+                body = json.loads(raw) if raw.strip() else {}
+                new_id = str(len(records) + 1)
+                records[new_id] = {
+                    "id": new_id,
+                    "owner": caller or str(body.get("owner", "anonymous")),
+                    "title": str(body.get("title", "Untitled")),
+                }
+                self._send_json(201, records[new_id])
+                return
             self._send_json(404, {"error": "not_found"})
 
         def _send_json(self, code: int, data: dict[str, Any]) -> None:

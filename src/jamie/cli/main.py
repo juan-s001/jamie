@@ -71,10 +71,78 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_scan(args: argparse.Namespace) -> int:
+    from jamie.runtime.runner import run_scan
+
+    res = run_scan(
+        Path(args.target),
+        sast_backend=args.sast_backend,
+        fail_on=args.fail_on,
+    )
+    fmt = args.format
+    if fmt == "sarif":
+        rendered = str(res["sarif"])
+    elif fmt == "json":
+        payload = {k: v for k, v in res.items() if k != "sarif"}
+        rendered = json.dumps(payload, indent=2)
+    else:
+        lines = [
+            f"Jamie Scan ({res['target']})",
+            f"  Backend:        {res['sast_backend']}",
+            f"  Total Findings: {res['total_findings']} (by severity: {res['by_severity']})",
+            f"  Gate (fail-on={res['fail_on']}): {'PASS' if res['gate_passed'] else 'FAIL'}",
+        ]
+        for f in res["findings"]:  # type: ignore[union-attr]
+            lines.append(f"  - [{f['severity'].upper()}] {f['cwe']} {f['file_path']}:{f['line_start']} — {f['title']}")
+        for iac in res["iac_findings"]:  # type: ignore[union-attr]
+            lines.append(f"  - [{iac['severity'].upper()}] {iac['rule_id']} {iac['file_path']} — {iac['message']}")
+        rendered = "\n".join(lines) + "\n"
+
+    if args.output:
+        Path(args.output).write_text(rendered, encoding="utf-8")
+    else:
+        print(rendered, end="")
+    return int(res["exit_code"])  # type: ignore[arg-type]
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
+    import importlib.util
     import os
 
     from jamie.runtime.runner import run_mission
+
+    if getattr(args, "lab", False):
+        repo_root = Path(__file__).resolve().parents[3]
+        proof_script = repo_root / "benchmarks" / "run_lab_closed_loop.py"
+        if not proof_script.is_file():
+            raise FileNotFoundError(
+                f"--lab requires the Jamie repository lab fixtures (missing {proof_script})"
+            )
+        spec = importlib.util.spec_from_file_location("jamie_lab_proof_cli", proof_script)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        summary = mod.run_lab_proof(runs=max(1, int(getattr(args, "runs", 1))))
+        if getattr(args, "json_output", False):
+            print(json.dumps(summary, indent=2))
+        else:
+            last = summary["per_run"][-1]
+            print(f"Jamie Closed-Loop Lab Mission Complete (runs={summary['runs']})")
+            print(
+                f"  VERIFIED {last['verified']}/3 -> PATCHED {last['patched']}/3 "
+                f"-> REPLAY_BLOCKED {last['replay_blocked']}/3 -> CLOSED {last['closed']}/3"
+            )
+            print(
+                f"  Independent pytest:  FAILED pre-patch={last['pre_patch_test_failed']} "
+                f"-> PASSED post-patch={last['post_patch_test_passed']}"
+            )
+            print(f"  Predicates:          {', '.join(summary['predicates_exercised'])}")
+            print(f"  Audit Chain & MACs:  VALID ({last['audit_events_verified']} events)")
+            print(f"  Median Wall-Clock:   {summary['median_wall_clock_ms']} ms")
+        return 0 if summary["all_runs_passed"] else 1
+
+    if not args.roe or not args.db:
+        raise ValueError("--roe and --db are required unless --lab is specified")
 
     hmac_key = os.environ.get(args.hmac_key_env) if args.hmac_key_env else None
     summary = run_mission(
@@ -289,9 +357,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--json", dest="json_output", action="store_true", help="Print structured JSON output")
     p_demo.set_defaults(func=_cmd_demo)
 
-    p_run = sub.add_parser("run", help="Run a mission against a target repo from roe.yaml")
-    p_run.add_argument("--roe", required=True, type=str, help="Path to roe.yaml")
-    p_run.add_argument("--db", required=True, type=str, help="Path to Blackboard SQLite DB")
+    p_scan = sub.add_parser("scan", help="Zero-config DevSecOps scan (SAST + IaC) with SARIF export and --fail-on gate")
+    p_scan.add_argument("target", nargs="?", default=".", help="Target directory or file to scan (default: .)")
+    p_scan.add_argument("--format", default="text", choices=["text", "json", "sarif"], help="Output format")
+    p_scan.add_argument(
+        "--fail-on",
+        default="high",
+        choices=["critical", "high", "medium", "low", "none"],
+        help="Fail with exit code 2 if any finding meets or exceeds this severity",
+    )
+    p_scan.add_argument(
+        "--sast-backend",
+        default="builtin",
+        choices=["builtin", "purpleguard"],
+        help="SAST backend (builtin stdlib AST or optional PurpleGuard adapter with fallback)",
+    )
+    p_scan.add_argument("--output", type=str, default=None, help="Optional file path to write output")
+    p_scan.set_defaults(func=_cmd_scan)
+
+    p_run = sub.add_parser("run", help="Run a mission against a target repo from roe.yaml, or --lab for the closed-loop lab proof")
+    p_run.add_argument("--roe", required=False, default=None, type=str, help="Path to roe.yaml (required unless --lab)")
+    p_run.add_argument("--db", required=False, default=None, type=str, help="Path to Blackboard SQLite DB (required unless --lab)")
+    p_run.add_argument("--lab", action="store_true", help="Run the full closed-loop lab mission (3 predicates, real git diff, independent pytest, replay, CP-4)")
+    p_run.add_argument("--runs", type=int, default=1, help="Number of consecutive runs in --lab mode (default: 1)")
+    p_run.add_argument("--json", dest="json_output", action="store_true", help="Print JSON output in --lab mode")
     p_run.add_argument("--target", type=str, default=None, help="Target repository path (defaults to roe.scope.repos[0])")
     p_run.add_argument("--models", type=str, default=None, help="Optional models.yaml for LLM-assisted triage/specs")
     p_run.add_argument("--telemetry-corpus", type=str, default=None, help="Optional external telemetry_corpus.yaml override")

@@ -1,0 +1,41 @@
+diff --git a/app.py b/app.py
+index 1acfc94..ef54ddd 100644
+--- a/app.py
++++ b/app.py
+@@ -27,24 +27,24 @@ _LAB_IDENTITIES: dict[str, str] = {
+ ALLOWED_CALLBACK_PATHS: frozenset[str] = frozenset({"/cb/approved"})
+ 
+ 
+-def _check_record_owner(_caller: str | None, _record: dict[str, Any]) -> bool:
+-    """Seeded Vuln 1 (CWE-639): returns True without checking record ownership."""
+-    return True
++def _check_record_owner(caller: str | None, record: dict[str, Any]) -> bool:
++    """Patched Vuln 1 (CWE-639): enforce record ownership."""
++    return caller is not None and caller == record.get("owner")
+ 
+ 
+-def _check_admin_access(_caller: str | None) -> bool:
+-    """Seeded Vuln 2 (CWE-862): returns True without checking admin role."""
+-    return True
++def _check_admin_access(caller: str | None) -> bool:
++    """Patched Vuln 2 (CWE-862): require admin role."""
++    return caller == "admin"
+ 
+ 
+-def _is_allowed_callback_path(_path: str) -> bool:
+-    """Seeded Vuln 3 (CWE-918): returns True without enforcing ALLOWED_CALLBACK_PATHS."""
+-    return True
++def _is_allowed_callback_path(path: str) -> bool:
++    """Patched Vuln 3 (CWE-918): enforce ALLOWED_CALLBACK_PATHS allowlist."""
++    return path in ALLOWED_CALLBACK_PATHS
+ 
+ 
+-def _check_create_auth(_caller: str | None) -> bool:
+-    """Seeded Vuln 4 (CWE-862): returns True on POST /api/records without authentication."""
+-    return True
++def _check_create_auth(caller: str | None) -> bool:
++    """Patched Vuln 4 (CWE-862): require authenticated caller on POST /api/records."""
++    return caller is not None
+ 
+ 
+ def make_lab_server(

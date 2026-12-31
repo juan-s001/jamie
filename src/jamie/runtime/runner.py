@@ -818,3 +818,135 @@ def run_demo(*, output_dir: Path, target_repo: Path | None = None) -> dict[str, 
         "report_sarif": str(report_sarif),
         "db_path": str(db_path),
     }
+
+
+_SEVERITY_RANK: dict[str, int] = {
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "critical": 4,
+}
+
+_CWE_DEFAULT_SEVERITY: dict[str, str] = {
+    "CWE-78": "high",
+    "CWE-89": "high",
+    "CWE-94": "high",
+    "CWE-502": "high",
+    "CWE-22": "high",
+    "CWE-639": "medium",
+    "CWE-862": "medium",
+    "CWE-918": "medium",
+}
+
+
+def run_scan(
+    target_repo: Path,
+    *,
+    sast_backend: str = "builtin",
+    fail_on: str = "high",
+) -> dict[str, object]:
+    """Zero-config DevSecOps scan (no roe.yaml, no --db, no API keys) with SARIF 2.1.0 & severity gate."""
+    import tempfile
+    from datetime import UTC, datetime, timedelta
+
+    from jamie.policy.roe import RoEConfig
+    from jamie.reporting.exporter import export_report
+
+    resolved = target_repo.resolve()
+    if not resolved.exists():
+        raise FileNotFoundError(f"Scan target does not exist: {target_repo}")
+    if fail_on not in ("none", "low", "medium", "high", "critical"):
+        raise ValueError(f"Unsupported fail_on threshold: {fail_on!r}")
+
+    now = datetime.now(UTC)
+    mission_id = "jamie-scan"
+    roe = RoEConfig.model_validate(
+        {
+            "version": "1.0",
+            "mission_id": mission_id,
+            "authorization": {
+                "asset_owner": "Local DevSecOps Scan",
+                "contact": "scan@localhost",
+                "window_utc": {
+                    "start": (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "end": (now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                },
+                "legal_basis": "Local static scan",
+                "signature": {"scheme": "hmac-sha256", "signer": "local-scan", "value": ""},
+            },
+            "scope": {"repos": [str(resolved)], "urls": []},
+            "autonomy": {"tier": 1, "checkpoint_timeout_s": 60, "optional_agents": []},
+            "budgets": {"max_cost_usd_mission": 0.0, "max_retries_per_finding": 1},
+        }
+    )
+
+    with tempfile.TemporaryDirectory(prefix="jamie-scan-") as tmp:
+        bb = Blackboard(Path(tmp) / "scan.sqlite")
+        try:
+            policy = PolicyEngine(roe, blackboard=bb)
+            orch = DeterministicOrchestrator(bb, mission_id=mission_id, tier=1)
+            orch.initialize_mission(payload={"dry_run": True, "target_repo": str(resolved)})
+            orch.transition_mission(MissionState.PREFLIGHT, reason="scan_init")
+            orch.transition_mission(MissionState.RUNNING, reason="scan_started")
+
+            sec = SecurityEngineerAgent(mission_id=mission_id, blackboard=bb, policy=policy)
+            cands = sec.scan_repository(resolved, sast_backend=sast_backend)
+
+            sse = SecuritySystemsEngineerAgent(mission_id=mission_id, blackboard=bb, policy=policy)
+            iac_res = sse.evaluate_iac(resolved)
+            iac_items = [
+                {
+                    "rule_id": f.rule_id,
+                    "severity": f.severity.lower(),
+                    "file_path": f.file_path,
+                    "message": f.message,
+                }
+                for f in iac_res.findings
+            ]
+
+            finding_items: list[dict[str, object]] = []
+            for c in cands:
+                sev = (c.severity or _CWE_DEFAULT_SEVERITY.get(c.cwe or "", "medium")).lower()
+                finding_items.append(
+                    {
+                        "finding_id": c.finding_id,
+                        "cwe": c.cwe or "JAMIE-FINDING",
+                        "severity": sev,
+                        "title": c.title,
+                        "file_path": c.file_path,
+                        "line_start": c.line_number,
+                    }
+                )
+
+            by_sev = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+            for item in finding_items:
+                s = str(item["severity"]).lower()
+                if s in by_sev:
+                    by_sev[s] += 1
+            for iac in iac_items:
+                s = str(iac["severity"]).lower()
+                if s in by_sev:
+                    by_sev[s] += 1
+
+            threshold = _SEVERITY_RANK.get(fail_on, 999)
+            violating = sum(
+                count for sev_name, count in by_sev.items() if _SEVERITY_RANK[sev_name] >= threshold
+            )
+            gate_passed = fail_on == "none" or violating == 0
+
+            sarif_text = export_report(bb, mission_id=mission_id, fmt="sarif")
+            return {
+                "target": str(resolved),
+                "sast_backend": sast_backend,
+                "fail_on": fail_on,
+                "gate_passed": gate_passed,
+                "exit_code": 0 if gate_passed else 2,
+                "total_findings": len(finding_items) + len(iac_items),
+                "by_severity": by_sev,
+                "findings": finding_items,
+                "iac_findings": iac_items,
+                "sarif": sarif_text,
+            }
+        finally:
+            bb.close()
+
