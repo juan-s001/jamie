@@ -344,6 +344,12 @@ def _cmd_roe_sign(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_mcp(_args: argparse.Namespace) -> int:
+    from jamie.mcp.server import run_stdio_server
+
+    return run_stdio_server()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="jamie", description="Jamie Active Defense & Hardening Swarm CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -451,6 +457,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_roe_sign.add_argument("--hmac-key-env", required=True, type=str)
     p_roe_sign.add_argument("--window-days", type=int, default=None, help="Set relative authorization window (now .. now + N days)")
     p_roe_sign.set_defaults(func=_cmd_roe_sign)
+
+    p_mcp = sub.add_parser("mcp", help="Run the pure-stdlib JSON-RPC 2.0 MCP stdio server for Claude Code / Cursor")
+    p_mcp.set_defaults(func=_cmd_mcp)
 
     return parser
 
