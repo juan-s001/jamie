@@ -1,0 +1,40 @@
+name: Self-Scan Action Dogfood
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  dogfood-jamie-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout SHA-256 repository
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Dogfood jamie-scan composite action on src/
+        id: scan
+        uses: ./.github/actions/jamie-scan
+        with:
+          target: src
+          fail-on: high
+          sarif-file: jamie-self.sarif
+          install-from-source: "true"
+
+      - name: Verify emitted SARIF 2.1.0
+        shell: bash
+        run: |
+          python -c 'import json; d = json.load(open("jamie-self.sarif")); assert d["version"] == "2.1.0"; print("SARIF valid, results:", len(d["runs"][0]["results"]))'

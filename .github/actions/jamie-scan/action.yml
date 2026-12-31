@@ -1,0 +1,74 @@
+name: "Jamie Security Scan"
+description: "Run Jamie's zero-config deterministic SAST + IaC scan, emit SARIF 2.1.0, and enforce a severity gate."
+
+inputs:
+  target:
+    description: "Target directory or file to scan"
+    required: false
+    default: "."
+  fail-on:
+    description: "Fail the workflow if any finding meets or exceeds this severity (critical, high, medium, low, none)"
+    required: false
+    default: "high"
+  sast-backend:
+    description: "SAST backend (builtin or purpleguard)"
+    required: false
+    default: "builtin"
+  sarif-file:
+    description: "Output path for SARIF 2.1.0 results"
+    required: false
+    default: "jamie-results.sarif"
+  install-from-source:
+    description: "Install Jamie from the current working tree (true for repo dogfooding, false for PyPI)"
+    required: false
+    default: "false"
+  jamie-version:
+    description: "Optional jamie-swarm version pin when installing from PyPI (e.g. 0.2.0)"
+    required: false
+    default: ""
+
+outputs:
+  sarif-file:
+    description: "Path to the generated SARIF 2.1.0 report"
+    value: ${{ inputs.sarif-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install jamie-swarm
+      shell: bash
+      env:
+        INSTALL_FROM_SOURCE: ${{ inputs.install-from-source }}
+        JAMIE_VERSION: ${{ inputs.jamie-version }}
+      run: |
+        set -euo pipefail
+        if [ "$INSTALL_FROM_SOURCE" = "true" ]; then
+          python -m pip install --upgrade pip
+          python -m pip install .
+        elif [ -n "$JAMIE_VERSION" ]; then
+          python -m pip install --upgrade pip
+          python -m pip install "jamie-swarm==${JAMIE_VERSION}"
+        else
+          python -m pip install --upgrade pip
+          python -m pip install jamie-swarm
+        fi
+
+    - name: Generate SARIF 2.1.0 report
+      shell: bash
+      env:
+        SCAN_TARGET: ${{ inputs.target }}
+        SAST_BACKEND: ${{ inputs.sast-backend }}
+        SARIF_FILE: ${{ inputs.sarif-file }}
+      run: |
+        set -euo pipefail
+        jamie scan "$SCAN_TARGET" --format sarif --fail-on none --sast-backend "$SAST_BACKEND" --output "$SARIF_FILE"
+
+    - name: Enforce Jamie severity gate
+      shell: bash
+      env:
+        SCAN_TARGET: ${{ inputs.target }}
+        SAST_BACKEND: ${{ inputs.sast-backend }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        set -euo pipefail
+        jamie scan "$SCAN_TARGET" --format text --fail-on "$FAIL_ON" --sast-backend "$SAST_BACKEND"

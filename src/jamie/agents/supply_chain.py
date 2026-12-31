@@ -60,7 +60,7 @@ class SupplyChainEngineerAgent(BaseSpecialistAgent):
             rel = wf.relative_to(repo_root).as_posix()
             for idx, line in enumerate(wf.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
                 m = _USES_RE.match(line)
-                if m and not _SHA_PIN_RE.search(line):
+                if m and not m.group(1).strip().startswith("./") and not _SHA_PIN_RE.search(line):
                     findings.append(
                         SupplyChainFinding(
                             rule_id="SC-GHA-001",
