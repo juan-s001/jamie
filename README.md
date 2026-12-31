@@ -5,7 +5,9 @@
 [![Core Deps: 2](https://img.shields.io/badge/core_deps-2_(pydantic%20%2B%20PyYAML)-2ea44f.svg)](pyproject.toml)
 [![CI](https://github.com/juan-s001/jamie/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 
-Jamie is a model-agnostic security agent swarm built in Python. It brings together offensive verification, defensive detection, code remediation, and test/quality checks in one closed loop, with humans kept in charge of high-impact decisions.
+Jamie is a model-agnostic security agent swarm built in Python. It brings together offensive verification, defensive detection, code remediation, and test/quality checks in a deterministic, fail-closed control plane, with humans kept in charge of high-impact decisions.
+
+> **Current scope (`v0.1.5`)**: Static discovery (AST SAST, route/authz inventory, IaC checks, Attack-Surface Graph), Blue Team detection validation, per-role LLM triage + fail-closed review, HMAC-signed human checkpoints, and hash-chained + MAC-verified audit logging run out of the box. In `jamie resume`, verification, patching, replay, and Tier 3 containment **fail closed** unless backed by real evidence: `--verify-cmd` (a real reproducer), an actual git diff in the target repo (re-scanned to confirm the finding is gone, plus optional `--test-cmd`), and an explicit containment executor callback (otherwise Tier 3 runs in `DRY_RUN` mode only). Autonomous exploit generation and automated LLM code-patching inside `jamie resume` are roadmap items.
 
 ## Why Jamie?
 
@@ -144,7 +146,7 @@ jamie run --roe ./roe.signed.yaml --target ./lab/app --db ./jamie.db --hmac-key-
 jamie status --db ./jamie.db --mission jamie-local-lab
 jamie checkpoints list --db ./jamie.db --mission jamie-local-lab [--pending]
 jamie checkpoints resolve --db ./jamie.db --mission jamie-local-lab --id <cp_id> --action APPROVE --actor human:you --hmac-key-env JAMIE_ROE_KEY
-jamie resume --roe ./roe.signed.yaml --target ./lab/app --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY
+jamie resume --roe ./roe.signed.yaml --target ./lab/app --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY [--verify-cmd "pytest -q tests/test_repro.py"] [--test-cmd "pytest -q"]
 jamie audit verify --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY
 jamie report --db ./jamie.db --mission jamie-local-lab --format markdown|json|sarif [--output report.sarif]
 ```
