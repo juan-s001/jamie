@@ -176,6 +176,8 @@ def _cmd_resume(args: argparse.Namespace) -> int:
         roe_path=Path(args.roe),
         db_path=Path(args.db),
         target_repo=Path(args.target) if args.target else None,
+        models_path=Path(args.models) if getattr(args, "models", None) else None,
+        llm_profile=getattr(args, "profile", "code_precision"),
         hmac_key=hmac_key,
         dry_run=bool(args.dry_run),
         verify_cmd=verify_cmd,
@@ -393,6 +395,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_resume.add_argument("--roe", required=True, type=str, help="Path to roe.yaml")
     p_resume.add_argument("--db", required=True, type=str, help="Path to Blackboard SQLite DB")
     p_resume.add_argument("--target", type=str, default=None, help="Target repository path (defaults to roe.scope.repos[0])")
+    p_resume.add_argument("--models", type=str, default=None, help="Optional models.yaml enabling path-guarded LLM SweAgent worktree patching")
+    p_resume.add_argument("--profile", type=str, default="code_precision", help="Model profile in models.yaml for SWE patching (default: code_precision)")
     p_resume.add_argument("--hmac-key-env", type=str, default=None, help="Env var holding HMAC key for RoE & oracle MAC derivation")
     p_resume.add_argument("--verify-cmd", type=str, default=None, help="Real verification command (e.g. reproducer script) required to mark findings VERIFIED")
     p_resume.add_argument("--test-cmd", type=str, default=None, help="Optional test command executed during replay verification")

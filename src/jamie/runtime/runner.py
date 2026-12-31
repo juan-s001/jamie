@@ -409,9 +409,88 @@ class MissionResumeSummary(StrictModel):
     findings_closed: int
     findings_aborted: int
     findings_awaiting_evidence: int = 0
+    llm_patches_attempted: int = 0
+    llm_patches_blocked: int = 0
     active_defense_applied: int = 0
     active_defense_dry_runs: int = 0
     audit_chain_events: int
+
+
+def _propose_and_apply_llm_patch(
+    *,
+    router: ModelRouter,
+    profile: str,
+    redactor: Redactor,
+    repo_root: Path,
+    cand_file: str,
+    cand_cwe: str,
+    cand_line: int,
+    cand_title: str,
+) -> tuple[bool, str]:
+    """Request a scoped JSON patch from `ModelRouter`, enforce SWE path guards BEFORE writing, and apply in worktree."""
+    from jamie.core.worktree import PathGuardViolationError, normalize_posix_path, validate_patch_candidate_paths
+
+    if not cand_file:
+        return False, "No candidate file path available for LLM patching"
+    target_path = (repo_root / cand_file).resolve()
+    repo_resolved = repo_root.resolve()
+    if not target_path.is_relative_to(repo_resolved) or not target_path.is_file():
+        return False, f"Candidate file {cand_file!r} is missing or outside target repo"
+
+    raw_src = target_path.read_text(encoding="utf-8", errors="replace")
+    redacted_src = redactor.redact_for_cloud(raw_src)
+    system_prompt = (
+        "You are Jamie's SWE Remediation Agent. Return ONLY a strict JSON object with keys "
+        '"file_path" (relative POSIX path matching the target file) and "replacement_content" '
+        "(complete updated file content fixing the vulnerability). Do not modify test files, CI files, or configs."
+    )
+    user_prompt = (
+        f"Fix {cand_cwe} ({cand_title}) near line {cand_line} in `{cand_file}`.\n\n"
+        f"Current file content (redacted):\n```python\n{redacted_src[:6000]}\n```"
+    )
+    try:
+        resp = router.complete_sync(
+            profile_name=profile,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            actor="agent.swe",
+        )
+    except Exception as exc:
+        return False, f"ModelRouter error: {exc}"
+
+    cleaned = resp.content.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if len(lines) >= 3 and lines[-1].strip().startswith("```"):
+            cleaned = "\n".join(lines[1:-1]).strip()
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        return False, "LLM patch response was not valid JSON (fail-closed)"
+
+    if not isinstance(parsed, dict):
+        return False, "LLM patch response must be a JSON object (fail-closed)"
+    proposed_file = parsed.get("file_path")
+    replacement = parsed.get("replacement_content")
+    if not isinstance(proposed_file, str) or not isinstance(replacement, str) or not replacement.strip():
+        return False, "LLM patch JSON missing non-empty 'file_path' or 'replacement_content'"
+
+    # Fail-closed SWE path guard BEFORE touching disk
+    try:
+        norm_proposed = validate_patch_candidate_paths([proposed_file])[0]
+        norm_expected = normalize_posix_path(cand_file)
+    except PathGuardViolationError as exc:
+        return False, f"Blocked by SWE path guard: {exc}"
+
+    if norm_proposed != norm_expected:
+        return False, f"Blocked out-of-scope edit: proposed {norm_proposed!r} != candidate {norm_expected!r}"
+
+    dest = (repo_resolved / norm_proposed).resolve()
+    if not dest.is_relative_to(repo_resolved):
+        return False, f"Blocked path traversal outside repo: {norm_proposed!r}"
+
+    dest.write_text(replacement, encoding="utf-8")
+    return True, f"Applied LLM-proposed patch to {norm_proposed} via profile {profile}"
 
 
 def _finding_still_present_in_repo(
@@ -442,6 +521,8 @@ def resume_mission(
     roe_path: Path,
     db_path: Path,
     target_repo: Path | None = None,
+    models_path: Path | None = None,
+    llm_profile: str = "code_precision",
     hmac_key: str | None = None,
     dry_run: bool = False,
     verify_cmd: list[str] | None = None,
@@ -453,7 +534,8 @@ def resume_mission(
 
     Fail-closed rules:
     - Verification requires a real `verify_cmd` or `verification_probe` callable; otherwise findings move to `NEEDS_HUMAN`.
-    - Patching requires an actual non-empty git diff in `target_repo` touching the finding's file.
+    - Patching requires an actual non-empty git diff in `target_repo` touching the finding's file (or optional `--models`
+      LLM worktree patcher strictly gated by `validate_patch_candidate_paths` BEFORE writing).
     - Replay re-scans `target_repo` (and runs `test_cmd` if given) to prove the finding is actually remediated.
     - Tier 3 Active Defense runs `simulate_dry_run` unless a real `defense_executor` callable is supplied.
     """
@@ -526,7 +608,22 @@ def resume_mission(
         )
 
         processed = verified = patched = replay_blocked = closed = aborted = awaiting_evidence = 0
+        llm_patches_attempted = llm_patches_blocked = 0
         py_files = sorted(resolved_target.rglob("*.py")) if resolved_target.exists() else []
+
+        models_router: ModelRouter | None = None
+        selected_patch_profile = llm_profile
+        if models_path is not None:
+            models_cfg = load_models_config(models_path)
+            models_router = ModelRouter(
+                models_cfg,
+                mission_id=roe.mission_id,
+                redactor=redactor,
+                vault=vault,
+                blackboard=bb,
+            )
+            if selected_patch_profile not in models_cfg.profiles:
+                selected_patch_profile = next(iter(models_cfg.profiles.keys()))
 
         try:
             real_changed_files = set(git_changed_files(resolved_target)) if resolved_target.exists() else set()
@@ -557,6 +654,7 @@ def resume_mission(
             cand_file = str(meta.get("file_path") or "")
             cand_cwe = str(meta.get("cwe") or "CWE-000")
             cand_sink = str(meta.get("sink_symbol") or "")
+            cand_title = str(meta.get("title") or fid)
             cand_line = int(meta.get("line_number") or meta.get("line_start") or 1)
 
             if roe.autonomy.tier == 1:
@@ -603,8 +701,37 @@ def resume_mission(
             orch.transition_finding(fid, FindingState.VERIFIED, guard="oracle_verification_passed")
             verified += 1
 
-            # 2. Real Patch Candidate stage (requires actual git diff touching cand_file)
+            # 2. Real Patch Candidate stage (requires actual git diff touching cand_file;
+            #    optional --models LLM worktree patcher is strictly gated by path guards BEFORE writing)
             orch.transition_finding(fid, FindingState.REMEDIATING, guard="remediation_started")
+            if cand_file and cand_file not in real_changed_files and models_router is not None:
+                llm_patches_attempted += 1
+                ok, patch_msg = _propose_and_apply_llm_patch(
+                    router=models_router,
+                    profile=selected_patch_profile,
+                    redactor=redactor,
+                    repo_root=resolved_target,
+                    cand_file=cand_file,
+                    cand_cwe=cand_cwe,
+                    cand_line=cand_line,
+                    cand_title=cand_title,
+                )
+                if ok:
+                    try:
+                        real_changed_files = set(git_changed_files(resolved_target))
+                    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+                        real_changed_files = set()
+                else:
+                    llm_patches_blocked += 1
+                    bb.append_event(
+                        mission_id=roe.mission_id,
+                        actor="policy_engine",
+                        event_type=EventType.POLICY_VIOLATION_BLOCKED,
+                        finding_id=fid,
+                        payload={"reason": patch_msg, "file_path": cand_file},
+                    )
+                    orch = DeterministicOrchestrator.resume_from_blackboard(bb, roe.mission_id)
+
             if not cand_file or cand_file not in real_changed_files:
                 awaiting_evidence += 1
                 continue
@@ -710,6 +837,8 @@ def resume_mission(
             findings_closed=closed,
             findings_aborted=aborted,
             findings_awaiting_evidence=awaiting_evidence,
+            llm_patches_attempted=llm_patches_attempted,
+            llm_patches_blocked=llm_patches_blocked,
             active_defense_applied=defense_applied,
             active_defense_dry_runs=defense_dry_runs,
             audit_chain_events=verified_events,
