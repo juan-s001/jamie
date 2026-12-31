@@ -12,7 +12,10 @@ FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-RUN groupadd --gid 10001 jamie \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 jamie \
     && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin jamie
 
 COPY --from=builder /wheels/*.whl /tmp/wheels/

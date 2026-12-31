@@ -124,6 +124,10 @@ def test_lab_app_stub_and_roe_lab_yaml() -> None:
 
 
 def test_docker_internal_network_lifecycle_when_available() -> None:
+    import sys
+
+    if sys.platform == "win32":
+        pytest.skip("Docker Linux bridge --internal networks are not supported on Windows containers")
     broker = SandboxBroker()
     if not broker.is_docker_available():
         pytest.skip("Docker daemon not available")

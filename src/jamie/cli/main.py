@@ -170,8 +170,19 @@ def _cmd_resume(args: argparse.Namespace) -> int:
         if args.hmac_key_env
         else os.environ.get("JAMIE_HMAC_KEY")
     )
-    verify_cmd = shlex.split(args.verify_cmd) if getattr(args, "verify_cmd", None) else None
-    test_cmd = shlex.split(args.test_cmd) if getattr(args, "test_cmd", None) else None
+    def _split_cmd(raw: str | None) -> list[str] | None:
+        if not raw:
+            return None
+        parts = shlex.split(raw, posix=(os.name != "nt"))
+        if os.name == "nt":
+            parts = [
+                p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in ("'", '"') else p
+                for p in parts
+            ]
+        return parts
+
+    verify_cmd = _split_cmd(getattr(args, "verify_cmd", None))
+    test_cmd = _split_cmd(getattr(args, "test_cmd", None))
     summary = resume_mission(
         roe_path=Path(args.roe),
         db_path=Path(args.db),
