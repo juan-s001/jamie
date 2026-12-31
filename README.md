@@ -1,13 +1,13 @@
-# Jamie
+# Jamie — Deterministic, Fail-Closed Security Agent Swarm
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB.svg)](pyproject.toml)
 [![Core Deps: 2](https://img.shields.io/badge/core_deps-2_(pydantic%20%2B%20PyYAML)-2ea44f.svg)](pyproject.toml)
 [![CI](https://github.com/juan-s001/jamie/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 
-Jamie is a model-agnostic security agent swarm built in Python. It brings together offensive verification, defensive detection, code remediation, and test/quality checks in a deterministic, fail-closed control plane, with humans kept in charge of high-impact decisions.
+**Jamie** is a Python 3.12+ security engineering swarm for AppSec and DevSecOps teams that combines deterministic static/IaC/detection analysis, non-LLM verification oracles, and HMAC-signed human checkpoints (`CP-1`–`CP-6`) on a tamper-evident SHA-256 audit ledger.
 
-> **Current scope (`v0.1.5`)**: Static discovery (AST SAST, route/authz inventory, IaC checks, Attack-Surface Graph), Blue Team detection validation, per-role LLM triage + fail-closed review, HMAC-signed human checkpoints, and hash-chained + MAC-verified audit logging run out of the box. In `jamie resume`, verification, patching, replay, and Tier 3 containment **fail closed** unless backed by real evidence: `--verify-cmd` (a real reproducer), an actual git diff in the target repo (re-scanned to confirm the finding is gone, plus optional `--test-cmd`), and an explicit containment executor callback (otherwise Tier 3 runs in `DRY_RUN` mode only). Autonomous exploit generation and automated LLM code-patching inside `jamie resume` are roadmap items.
+> **Current scope (`v0.1.5` → see [docs/STATUS.md](docs/STATUS.md))**: Static discovery (AST SAST, route/authz inventory, IaC checks, Attack-Surface Graph), Blue Team detection validation, per-role LLM triage + fail-closed review, HMAC-signed human checkpoints, and hash-chained + MAC-verified audit logging run out of the box. In `jamie resume`, verification, patching, replay, and Tier 3 containment **fail closed** unless backed by real evidence (`--verify-cmd`, an actual `git diff` re-scanned to confirm the finding is gone, and an explicit containment executor callback).
 
 ## Why Jamie?
 
@@ -16,8 +16,13 @@ Most security tooling is fragmented: one tool scans code, another tests endpoint
 Jamie takes a middle path:
 - **Deterministic control plane**: An LLM never decides state transitions, budgets, or whether a finding is "verified." A plain Python state machine and non-LLM oracles handle that.
 - **Small dependency footprint**: Python 3.12+ standard library first, with only two runtime dependencies (`pydantic` and `PyYAML`).
-- **Model-agnostic**: Works with local models (Ollama, vLLM) or hosted APIs (OpenAI-compatible, Anthropic, Gemini), with automatic secret redaction before anything leaves your machine.
-- **Human checkpoints (`CP-1`–`CP-6`)**: Risky or irreversible steps pause for explicit human approval and fail closed if nobody responds.
+- **Model-agnostic**: Works with local models (Ollama, vLLM) or hosted APIs (OpenAI-compatible, Anthropic, Gemini), with automatic secret and canary redaction before anything leaves your machine.
+- **Human checkpoints (`CP-1`–`CP-6`)**: Risky or irreversible steps pause for explicit, key-bound HMAC human approval and fail closed on timeout or wrong keys.
+
+### How Jamie Compares
+- **vs. Strix / Shannon**: Those focus on LLM-driven autonomous pentesting where models steer execution; Jamie puts a zero-LLM state machine, signed RoE enforcement, and non-LLM oracles in charge so agents cannot self-certify findings or bypass policy.
+- **vs. ARTEX**: ARTEX (AGPL) specializes in offensive recon and attack-path automation; Jamie is Apache-2.0, unifies offensive + Blue Team detection + remediation/quality gates in one control plane, and integrates external tools strictly across process/network boundaries.
+- **vs. Single-purpose SAST/DAST scanners**: Scanners emit static lists; Jamie pairs discovery with hash-chained audit trails, human-in-the-loop checkpoints, secret-redacted multi-model triage, and fail-closed replay verification.
 
 ## Architecture
 

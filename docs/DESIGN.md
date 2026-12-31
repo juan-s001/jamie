@@ -558,7 +558,7 @@ mission_id: "lab-demo-001"
 authorization:
   asset_owner: "Jamie Local Lab"
   contact: "security@example.internal"
-  window_utc: { start: "2026-12-23T00:00:00Z", end: "2027-01-23T00:00:00Z" }
+  window_utc: { start: "2026-01-01T00:00:00Z", end: "2027-12-31T23:59:59Z" }
   legal_basis: "self-owned-lab"
   signature:
     scheme: "sshsig"                  # "sshsig" (OpenSSH, namespace jamie-roe@v1) or "hmac-sha256"
@@ -657,7 +657,7 @@ system_prompt_file: "prompts/swe_agent.md"
 
 ### Phase 1 — Safe Closed-Loop MVP (lab only; Linux, macOS, Windows WSL2)
 - **Orchestration**: 100% deterministic Python Finding state machine (zero LLM calls) + event-sourced SQLite Blackboard with leases, budgets, `NegativeFact` dead-end memory, `base_commit_sha` tracking, and worktree path allowlists.
-- **Agents (4 + Orchestrator)**: Security Engineer (**Semgrep + Python `ast` route/authz inventory** → Hypothesis with predeclared opaque-ref oracle), Pen Tester, SWE, Test Engineer. Reviewer (post-replay, max 1 loop) and Manager (CP-4/CP-6 digests) optional/advisory.
+- **Agents (4 + Orchestrator)**: Security Engineer (**Python `ast` SAST + pluggable rules + route/authz inventory**, with optional external Semgrep adapter → Hypothesis with predeclared opaque-ref oracle), Pen Tester, SWE, Test Engineer. Reviewer (post-replay, max 1 loop) and Manager (CP-4/CP-6 digests) optional/advisory.
 - **Safety**: hardened sandbox broker (offline pre-baked images + ephemeral patched-target containers for replay), `--internal` zero-egress Docker bridge + Gateway-hosted (`gateway-http` sidecar) fixture credential injection, canonical JSON-signed `roe.yaml` (`sshsig`/HMAC), irreversible redaction + evidence canary scrubbing, capability separation, hash-chained ledger, injection red-team tests.
 - **Oracles**: `oob_canary` (HTTP), `canary_row`, `cross_identity_differential` (2-step baseline + attack); Test Oracle (`--network none`, fail→pass, flake, diff-scoped stdlib `ast` mutation ≤25 mutants / 60s); Exploit Replay (deterministic mutators + 1-turn white-box bypass).
 - **Checkpoints & CLI**: CP-2, CP-4, CP-6 via `jamie checkpoints` & interactive CLI; `jamie doctor`, `jamie run --resume`, `jamie status`, `jamie audit verify`, `jamie report`. **Tiers 0–2 only.**
@@ -704,7 +704,7 @@ All metrics are reported **per model profile** to substantiate model-agnostic cl
 ## 13. Legal, Authorization & Licensing
 
 - **Authorization**: Jamie refuses to run active tiers without a valid signed attestation in `roe.yaml`.
-- **Jamie license**: to be decided before first public release (permissive vs. copyleft).
+- **Jamie license**: Apache License 2.0 (see [LICENSE](../LICENSE)).
 - **Dependency policy**: no code copied from AGPL projects (e.g., Shannon, Pentest-Swarm-AI, ARTEX); AGPL/GPL tools (e.g., ARTEX, Wazuh) integrated strictly as separate external services over process/network/MCP boundaries; license scanning in CI.
 - **Responsible use**: documentation and CLI warnings for authorized testing only.
 

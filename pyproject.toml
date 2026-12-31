@@ -9,10 +9,25 @@ description = "Model-agnostic, closed-loop Active Defense & Hardening Swarm"
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
 dependencies = [
     "pydantic>=2.7,<3",
     "PyYAML>=6.0,<7",
 ]
+
+[project.urls]
+Homepage = "https://github.com/juan-s001/jamie"
+Repository = "https://github.com/juan-s001/jamie"
+Issues = "https://github.com/juan-s001/jamie/issues"
 
 [project.optional-dependencies]
 dev = [
