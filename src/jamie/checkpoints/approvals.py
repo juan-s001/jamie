@@ -48,6 +48,7 @@ class MultiChannelApprovalRouter:
             raise CheckpointError(f"Unregistered approval channel: {token.channel!r}")
         if not token.nonce or not token.nonce.strip():
             raise CheckpointError("Approval nonce must be non-empty")
+        self._cp.verify_mission_key(self._secrets[token.channel])
         if self._cp.has_used_nonce(token.nonce):
             raise CheckpointError(f"Replay detected: nonce {token.nonce!r} already used")
 
@@ -66,4 +67,6 @@ class MultiChannelApprovalRouter:
             note=token.note,
             nonce=token.nonce,
             signed_verified=True,
+            approval_signature=token.signature_hex,
+            approval_channel=token.channel,
         )

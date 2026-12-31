@@ -87,7 +87,7 @@ def test_reopened_blackboard_without_secret_rejects_forged_oracle_event(
     assert rc_bad == 2
     out_bad = json.loads(capsys.readouterr().out)
     assert out_bad["valid"] is False
-    assert "writer_mac" in out_bad["error"]
+    assert "key commitment" in out_bad["error"] or "writer_mac" in out_bad["error"]
 
     # Tampering with stored writer_mac directly in SQLite is caught even if hash chain is intact
     conn = sqlite3.connect(str(db_path))

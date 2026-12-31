@@ -156,6 +156,17 @@ def derive_oracle_secret(hmac_key: str, mission_id: str) -> bytes:
     ).digest()
 
 
+def compute_key_commitment(hmac_key: str, mission_id: str) -> str:
+    """Non-secret domain-separated commitment binding a mission to its authorized HMAC key."""
+    import hmac
+
+    return hmac.new(
+        hmac_key.encode("utf-8"),
+        f"jamie-key-commitment-v1:{mission_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
 def compute_oracle_mac(
     oracle_secret: bytes,
     *,
@@ -460,8 +471,39 @@ class Blackboard:
                     f"Hash chain tampered at seq={row['seq']}: entry_hash mismatch"
                 )
             if row["event_type"] == EventType.MISSION_CREATED.value:
-                if json.loads(row["payload_json"]).get("oracle_mac_required"):
+                mc_payload = json.loads(row["payload_json"])
+                if mc_payload.get("oracle_mac_required"):
                     missions_requiring_mac.add(row["mission_id"])
+                commitment = mc_payload.get("hmac_key_commitment")
+                if commitment and hmac_key:
+                    expected_comm = compute_key_commitment(hmac_key, row["mission_id"])
+                    if not hmac.compare_digest(str(commitment), expected_comm):
+                        raise ChainTamperError(
+                            f"Mission {row['mission_id']!r} HMAC key does not match recorded key commitment"
+                        )
+            elif row["event_type"] == EventType.CHECKPOINT_RESOLVED.value and hmac_key:
+                cp_payload = json.loads(row["payload_json"])
+                sig_hex = cp_payload.get("approval_signature")
+                channel = cp_payload.get("approval_channel")
+                if sig_hex and channel:
+                    _, _, ident = str(cp_payload.get("actor", "")).partition(":")
+                    token_data = {
+                        "channel": channel,
+                        "checkpoint_id": cp_payload.get("checkpoint_id"),
+                        "action": cp_payload.get("action"),
+                        "actor": ident,
+                        "nonce": cp_payload.get("nonce"),
+                        "note": cp_payload.get("note"),
+                    }
+                    expected_sig = hmac.new(
+                        hmac_key.encode("utf-8"),
+                        canonical_json(token_data).encode("utf-8"),
+                        hashlib.sha256,
+                    ).hexdigest()
+                    if not hmac.compare_digest(str(sig_hex), expected_sig):
+                        raise ChainTamperError(
+                            f"Checkpoint approval at seq={row['seq']} failed HMAC signature verification"
+                        )
             elif row["event_type"] in (EventType.ORACLE_PASSED.value, EventType.ORACLE_FAILED.value):
                 needs_mac = row["mission_id"] in missions_requiring_mac
                 stored_mac = row["writer_mac"]

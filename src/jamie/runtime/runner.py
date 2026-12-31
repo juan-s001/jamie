@@ -146,15 +146,18 @@ def run_mission(
 
     import secrets as _secrets
 
-    from jamie.core.blackboard import derive_oracle_secret
+    from jamie.core.blackboard import compute_key_commitment, derive_oracle_secret
 
     oracle_secret: bytes | None = None
+    key_commitment: str | None = None
     if not dry_run:
         oracle_secret = (
             derive_oracle_secret(hmac_key, roe.mission_id)
             if hmac_key
             else _secrets.token_bytes(32)
         )
+        if hmac_key:
+            key_commitment = compute_key_commitment(hmac_key, roe.mission_id)
     bb = Blackboard(db_path, oracle_secret=oracle_secret)
     try:
         vault = SecretsVault(mission_id=roe.mission_id, blackboard=bb)
@@ -172,14 +175,15 @@ def run_mission(
             tier=roe.autonomy.tier,
             max_retries_per_finding=roe.budgets.max_retries_per_finding,
         )
-        orch.initialize_mission(
-            payload={
-                "dry_run": dry_run,
-                "target_repo": str(resolved_target),
-                "oracle_mac_required": not dry_run,
-                "signed_approvals_required": not dry_run,
-            }
-        )
+        init_payload: dict[str, object] = {
+            "dry_run": dry_run,
+            "target_repo": str(resolved_target),
+            "oracle_mac_required": not dry_run,
+            "signed_approvals_required": not dry_run,
+        }
+        if key_commitment is not None:
+            init_payload["hmac_key_commitment"] = key_commitment
+        orch.initialize_mission(payload=init_payload)
         orch.transition_mission(MissionState.PREFLIGHT, reason="roe_loaded")
         orch.transition_mission(MissionState.RUNNING, reason="preflight_passed")
 

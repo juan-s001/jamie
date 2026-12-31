@@ -151,6 +151,23 @@ class CheckpointManager:
                 return bool(ev.payload.get("signed_approvals_required", False))
         return False
 
+    def verify_mission_key(self, hmac_key: str) -> None:
+        """Verify `hmac_key` against the mission's recorded `hmac_key_commitment` (if present)."""
+        import hmac
+
+        from jamie.core.blackboard import compute_key_commitment
+
+        for ev in self._bb.list_events(mission_id=self._mission_id):
+            if ev.event_type == EventType.MISSION_CREATED:
+                commitment = ev.payload.get("hmac_key_commitment")
+                if commitment:
+                    expected = compute_key_commitment(hmac_key, self._mission_id)
+                    if not hmac.compare_digest(str(commitment), expected):
+                        raise CheckpointError(
+                            f"Approval HMAC key does not match the authorized key for mission {self._mission_id!r}"
+                        )
+                return
+
     def resolve_checkpoint(
         self,
         *,
@@ -160,6 +177,8 @@ class CheckpointManager:
         note: str | None = None,
         nonce: str | None = None,
         signed_verified: bool = False,
+        approval_signature: str | None = None,
+        approval_channel: str | None = None,
         now_utc: datetime | None = None,
     ) -> CheckpointRecord:
         if (self._require_signed_approvals or self._mission_requires_signed_approvals()) and not signed_verified:
@@ -185,6 +204,10 @@ class CheckpointManager:
         }
         if nonce is not None:
             payload["nonce"] = nonce
+        if approval_signature is not None:
+            payload["approval_signature"] = approval_signature
+        if approval_channel is not None:
+            payload["approval_channel"] = approval_channel
 
         self._bb.append_event(
             mission_id=self._mission_id,
