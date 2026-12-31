@@ -61,6 +61,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 def _cmd_resume(args: argparse.Namespace) -> int:
     import os
+    import shlex
 
     from jamie.runtime.runner import resume_mission
 
@@ -69,12 +70,16 @@ def _cmd_resume(args: argparse.Namespace) -> int:
         if args.hmac_key_env
         else os.environ.get("JAMIE_HMAC_KEY")
     )
+    verify_cmd = shlex.split(args.verify_cmd) if getattr(args, "verify_cmd", None) else None
+    test_cmd = shlex.split(args.test_cmd) if getattr(args, "test_cmd", None) else None
     summary = resume_mission(
         roe_path=Path(args.roe),
         db_path=Path(args.db),
         target_repo=Path(args.target) if args.target else None,
         hmac_key=hmac_key,
         dry_run=bool(args.dry_run),
+        verify_cmd=verify_cmd,
+        test_cmd=test_cmd,
     )
     print(json.dumps(summary.model_dump(mode="json"), indent=2))
     return 0
@@ -237,11 +242,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--dry-run", action="store_true", help="Run deterministic checks without LLM calls or checkpoints")
     p_run.set_defaults(func=_cmd_run)
 
-    p_resume = sub.add_parser("resume", help="Resume a paused mission after CP-4 approvals through verification, patching, replay, and Tier 3 defense")
+    p_resume = sub.add_parser("resume", help="Resume a paused mission after CP-4 approvals (fail-closed: requires real verifier & git diff)")
     p_resume.add_argument("--roe", required=True, type=str, help="Path to roe.yaml")
     p_resume.add_argument("--db", required=True, type=str, help="Path to Blackboard SQLite DB")
     p_resume.add_argument("--target", type=str, default=None, help="Target repository path (defaults to roe.scope.repos[0])")
     p_resume.add_argument("--hmac-key-env", type=str, default=None, help="Env var holding HMAC key for RoE & oracle MAC derivation")
+    p_resume.add_argument("--verify-cmd", type=str, default=None, help="Real verification command (e.g. reproducer script) required to mark findings VERIFIED")
+    p_resume.add_argument("--test-cmd", type=str, default=None, help="Optional test command executed during replay verification")
     p_resume.add_argument("--dry-run", action="store_true", help="Resume a dry-run mission without RoE signature check")
     p_resume.set_defaults(func=_cmd_resume)
 

@@ -406,8 +406,33 @@ class MissionResumeSummary(StrictModel):
     findings_replay_blocked: int
     findings_closed: int
     findings_aborted: int
+    findings_awaiting_evidence: int = 0
     active_defense_applied: int = 0
+    active_defense_dry_runs: int = 0
     audit_chain_events: int
+
+
+def _finding_still_present_in_repo(
+    repo_root: Path,
+    *,
+    file_path: str,
+    cwe: str,
+    sink_symbol: str,
+) -> bool:
+    """Re-run real deterministic AST SAST and route discovery to check if a finding still exists."""
+    from jamie.agents.ast_routes import discover_python_routes
+    from jamie.agents.ast_sast import scan_python_ast_sast
+
+    if cwe == "CWE-862":
+        for route in discover_python_routes(repo_root):
+            if route.file_path == file_path and route.function_name == sink_symbol and not route.has_auth_decorator:
+                return True
+        return False
+
+    for sf in scan_python_ast_sast(repo_root):
+        if sf.file_path == file_path and sf.cwe == cwe and (not sink_symbol or sf.sink_symbol == sink_symbol):
+            return True
+    return False
 
 
 def resume_mission(
@@ -417,16 +442,30 @@ def resume_mission(
     target_repo: Path | None = None,
     hmac_key: str | None = None,
     dry_run: bool = False,
+    verify_cmd: list[str] | None = None,
+    test_cmd: list[str] | None = None,
+    verification_probe: object | None = None,
+    defense_executor: object | None = None,
 ) -> MissionResumeSummary:
-    """Resume a paused mission after signed CP-4 approvals and drive the closed-loop verification, patch, replay, and Tier 3 defense stages."""
-    from jamie.agents.phase1 import SweAgent, TestEngineerAgent
+    """Resume a paused mission after signed CP-4 approvals using ONLY real evidence (zero stub oracles).
+
+    Fail-closed rules:
+    - Verification requires a real `verify_cmd` or `verification_probe` callable; otherwise findings move to `NEEDS_HUMAN`.
+    - Patching requires an actual non-empty git diff in `target_repo` touching the finding's file.
+    - Replay re-scans `target_repo` (and runs `test_cmd` if given) to prove the finding is actually remediated.
+    - Tier 3 Active Defense runs `simulate_dry_run` unless a real `defense_executor` callable is supplied.
+    """
+    import subprocess
+
+    from jamie.agents.phase1 import SweAgent
     from jamie.checkpoints.manager import CheckpointError
     from jamie.core.artifacts import ArtifactStore
     from jamie.core.blackboard import derive_oracle_secret
     from jamie.core.schemas import CheckpointAction, FindingState
+    from jamie.core.worktree import git_changed_files
     from jamie.defense.active import ActiveDefenseController, SignedPlaybook, TelemetrySignal
     from jamie.oracles.predicates import PredicateVerdict
-    from jamie.oracles.runner import ReplayOracle, VerificationOracle
+    from jamie.oracles.runner import ReplayOracle, TestOracle, VerificationOracle
 
     roe = load_roe(roe_path)
     resolved_target = target_repo or (Path(roe.scope.repos[0]) if roe.scope.repos else Path("."))
@@ -474,9 +513,9 @@ def resume_mission(
             redactor=redactor,
             oracle_secret=oracle_secret,
         )
+        test_oracle = TestOracle(artifacts=artifacts, redactor=redactor)
         replay_oracle = ReplayOracle()
         swe = SweAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)
-        tester = TestEngineerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)
         qe = QualityEngineerAgent(
             mission_id=roe.mission_id,
             blackboard=bb,
@@ -484,8 +523,13 @@ def resume_mission(
             oracle_secret=oracle_secret,
         )
 
-        processed = verified = patched = replay_blocked = closed = aborted = 0
+        processed = verified = patched = replay_blocked = closed = aborted = awaiting_evidence = 0
         py_files = sorted(resolved_target.rglob("*.py")) if resolved_target.exists() else []
+
+        try:
+            real_changed_files = set(git_changed_files(resolved_target)) if resolved_target.exists() else set()
+        except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+            real_changed_files = set()
 
         resolved_cp4 = [
             cp
@@ -508,50 +552,65 @@ def resume_mission(
                 continue
 
             meta = finding_meta.get(fid, {})
-            cand_file = str(meta.get("file_path") or "app.py")
+            cand_file = str(meta.get("file_path") or "")
             cand_cwe = str(meta.get("cwe") or "CWE-000")
+            cand_sink = str(meta.get("sink_symbol") or "")
             cand_line = int(meta.get("line_number") or meta.get("line_start") or 1)
 
             if roe.autonomy.tier == 1:
                 orch.transition_finding(fid, FindingState.UNVERIFIED_PROPOSAL, guard="tier1_proposal")
                 orch.transition_finding(fid, FindingState.AWAITING_APPROVAL, guard="proposal_ready")
-                orch.transition_finding(fid, FindingState.CLOSED, guard="cp4_approved")
-                closed += 1
+                awaiting_evidence += 1
                 continue
 
-            # 1. Verification Oracle stage
+            # 1. Real Verification Oracle stage (fail closed if no verifier supplied)
             orch.transition_finding(fid, FindingState.HYPOTHESIS, guard="cp4_approved")
-            target_file = (resolved_target / cand_file).resolve()
-            sink_exists = target_file.is_file() and target_file.is_relative_to(resolved_target.resolve())
-            verdict = PredicateVerdict(
-                verified=sink_exists,
-                predicate_type="target_sink_verification",
-                detail=f"Verified {cand_cwe} sink at {cand_file}:{cand_line}",
-            )
+            if verification_probe is None and not verify_cmd:
+                orch.transition_finding(
+                    fid,
+                    FindingState.NEEDS_HUMAN,
+                    guard="no_verifier_configured",
+                    reason="No --verify-cmd or verification_probe supplied; refusing to fabricate verification",
+                )
+                awaiting_evidence += 1
+                continue
+
+            if callable(verification_probe):
+                verdict = verification_probe(fid, meta)
+                raw_ev = f"verification_probe:{fid}:{verdict.detail}"
+            else:
+                assert verify_cmd is not None
+                cmd_res = test_oracle.run_command(verify_cmd, cwd=resolved_target)
+                verdict = PredicateVerdict(
+                    verified=cmd_res.passed,
+                    predicate_type="command_verifier",
+                    detail=f"Command {verify_cmd!r} exited with code {cmd_res.returncode}",
+                )
+                raw_ev = f"verify_cmd:{verify_cmd!r}:rc={cmd_res.returncode}:stdout={cmd_res.stdout_ref}"
+
             ver_oracle.record_verdict(
                 finding_id=fid,
                 verdict=verdict,
-                raw_evidence=f"verification:{fid}:{cand_cwe}:{cand_file}:{cand_line}",
+                raw_evidence=raw_ev,
             )
             orch = DeterministicOrchestrator.resume_from_blackboard(bb, roe.mission_id)
-            if not sink_exists:
+            if not verdict.verified:
                 orch.transition_finding(fid, FindingState.REJECTED, guard="verification_failed")
                 aborted += 1
                 continue
             orch.transition_finding(fid, FindingState.VERIFIED, guard="oracle_verification_passed")
             verified += 1
 
-            # 2. Scoped Patch Candidate + Regression Test + Quality Gate stage
+            # 2. Real Patch Candidate stage (requires actual git diff touching cand_file)
             orch.transition_finding(fid, FindingState.REMEDIATING, guard="remediation_started")
+            if not cand_file or cand_file not in real_changed_files:
+                awaiting_evidence += 1
+                continue
+
             swe.record_patch_candidate(
                 finding_id=fid,
-                diff_summary=f"Hardened {cand_cwe} sink in {cand_file}:{cand_line}",
-                touched_files=[cand_file],
-            )
-            tester.record_test_patch(
-                finding_id=fid,
-                test_files=[f"tests/test_regression_{fid}.py"],
-                summary=f"Regression test for {cand_cwe} ({fid})",
+                diff_summary=f"Verified real git diff touching {cand_file} for {cand_cwe} ({fid})",
+                worktree_path=resolved_target,
             )
             if py_files:
                 qe.run_quality_gates(files=py_files, finding_id=fid)
@@ -559,13 +618,27 @@ def resume_mission(
             orch.transition_finding(fid, FindingState.PATCH_CANDIDATE, guard="patch_candidate_created")
             patched += 1
 
-            # 3. Replay Oracle stage (10 deterministic payload/encoding variants)
+            # 3. Real Replay Oracle stage (re-scans patched code + optional test_cmd)
+            still_vuln = _finding_still_present_in_repo(
+                resolved_target,
+                file_path=cand_file,
+                cwe=cand_cwe,
+                sink_symbol=cand_sink,
+            )
+            tests_ok = True
+            if test_cmd:
+                tests_ok = test_oracle.run_command(test_cmd, cwd=resolved_target).passed
+
             replay_res = replay_oracle.verify_fix(
                 base_input=f"{cand_cwe}:{cand_file}:{cand_line}",
-                probe_fn=lambda variant: PredicateVerdict(
-                    verified=False,
-                    predicate_type="replay_variant_blocked",
-                    detail=f"Variant blocked after remediation: {variant[:80]}",
+                probe_fn=lambda variant, _vuln=still_vuln, _tok=tests_ok: PredicateVerdict(
+                    verified=(_vuln or not _tok),
+                    predicate_type="rescan_and_test_replay",
+                    detail=(
+                        f"Finding still present or tests failed for {variant[:60]}"
+                        if (_vuln or not _tok)
+                        else f"Finding absent in patched code and tests passed for {variant[:60]}"
+                    ),
                 ),
                 blackboard=bb,
                 mission_id=roe.mission_id,
@@ -579,9 +652,12 @@ def resume_mission(
                 orch.transition_finding(fid, FindingState.AWAITING_APPROVAL, guard="replay_verified")
                 orch.transition_finding(fid, FindingState.CLOSED, guard="cp4_approved")
                 closed += 1
+            else:
+                awaiting_evidence += 1
 
-        # 4. Optional Tier 3 Active Defense stage for approved CP-5 playbooks
+        # 4. Tier 3 Active Defense stage: dry-run only unless a real defense_executor is provided
         defense_applied = 0
+        defense_dry_runs = 0
         if roe.autonomy.tier >= 3 and hmac_key:
             controller = ActiveDefenseController(
                 mission_id=roe.mission_id,
@@ -600,28 +676,40 @@ def resume_mission(
                 ):
                     pb = SignedPlaybook.model_validate(cp5.metadata["playbook"])
                     sigs = [TelemetrySignal.model_validate(s) for s in cp5.metadata["signals"]]
-                    controller.execute(
-                        playbook=pb,
-                        signals=sigs,
-                        cp5_checkpoint_id=cp5.checkpoint_id,
-                        apply_fn=lambda _pb: None,
-                    )
-                    defense_applied += 1
+                    if callable(defense_executor):
+                        controller.execute(
+                            playbook=pb,
+                            signals=sigs,
+                            cp5_checkpoint_id=cp5.checkpoint_id,
+                            apply_fn=defense_executor,
+                        )
+                        defense_applied += 1
+                    else:
+                        controller.simulate_dry_run(playbook=pb, signals=sigs)
+                        defense_dry_runs += 1
 
-        orch.transition_mission(MissionState.COMPLETED, reason="closed_loop_resume_completed")
+        final_mission_state = (
+            MissionState.PAUSED_ON_CHECKPOINT if awaiting_evidence > 0 else MissionState.COMPLETED
+        )
+        orch.transition_mission(
+            final_mission_state,
+            reason="awaiting_real_verification_or_patch" if awaiting_evidence > 0 else "closed_loop_resume_completed",
+        )
         AdvisoryManagerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy).summarize_mission()
         verified_events = bb.verify_chain(oracle_secret=oracle_secret)
 
         return MissionResumeSummary(
             mission_id=roe.mission_id,
-            status=MissionState.COMPLETED.value,
+            status=final_mission_state.value,
             findings_processed=processed,
             findings_verified=verified,
             findings_patched=patched,
             findings_replay_blocked=replay_blocked,
             findings_closed=closed,
             findings_aborted=aborted,
+            findings_awaiting_evidence=awaiting_evidence,
             active_defense_applied=defense_applied,
+            active_defense_dry_runs=defense_dry_runs,
             audit_chain_events=verified_events,
         )
     finally:

@@ -1,8 +1,10 @@
-"""End-to-end tests for v0.1.4 Commit 3: jamie resume full post-CP-4 closed loop + Tier 3 active defense."""
+"""End-to-end tests for jamie resume closed loop using REAL git diff, REAL verifier, REAL re-scan, and dry-run Tier 3."""
 
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,14 @@ from jamie.core.blackboard import Blackboard, derive_oracle_secret
 from jamie.core.schemas import CheckpointAction, CheckpointId
 from jamie.defense.active import SignedPlaybook, TelemetrySignal, playbook_sha256, sign_playbook
 from jamie.policy.roe import sign_roe_hmac
+
+
+def _init_git_repo(repo_dir: Path) -> None:
+    subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "add", "."], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "initial"], cwd=str(repo_dir), check=True, capture_output=True)
 
 
 def _write_signed_roe(tmp_path: Path, target: Path, secret: str, *, mission_id: str, tier: int = 2) -> Path:
@@ -40,10 +50,13 @@ def test_full_cli_closed_loop_run_approve_resume_and_audit_verify(
     secret = "v014-resume-loop-secret"
     target = tmp_path / "app"
     target.mkdir()
-    (target / "svc.py").write_text(
+    svc_file = target / "svc.py"
+    svc_file.write_text(
         "def run_q(cur, uid):\n    cur.execute(f'SELECT * FROM t WHERE id={uid}')\n",
         encoding="utf-8",
     )
+    _init_git_repo(target)
+
     roe_path = _write_signed_roe(tmp_path, target, secret, mission_id="m-v014-c3", tier=3)
     db_path = tmp_path / "bb.sqlite"
     monkeypatch.setenv("JAMIE_RESUME_KEY", secret)
@@ -110,7 +123,13 @@ def test_full_cli_closed_loop_run_approve_resume_and_audit_verify(
     assert rc_cp == 0
     _ = capsys.readouterr()
 
-    # Also raise & sign a Tier 3 CP-5 containment playbook approval to exercise ActiveDefenseController
+    # Apply a REAL fix in git (parameterized SQL) so git diff + real AST re-scan verify remediation
+    svc_file.write_text(
+        "def run_q(cur, uid):\n    cur.execute('SELECT * FROM t WHERE id = ?', (uid,))\n",
+        encoding="utf-8",
+    )
+
+    # Also raise & sign a Tier 3 CP-5 playbook (CLI has no external executor -> must record DRY_RUN, never ACTIVE)
     pb = sign_playbook(
         SignedPlaybook(
             playbook_id="pb-block-1",
@@ -155,7 +174,7 @@ def test_full_cli_closed_loop_run_approve_resume_and_audit_verify(
     finally:
         bb.close()
 
-    # 4. jamie resume drives Verification -> Patch -> Replay -> CLOSED + Tier 3 Active Defense
+    # 4. jamie resume with real --verify-cmd + real git diff + real re-scan -> CLOSED (and Tier 3 DRY_RUN)
     rc_res = cli_main(
         [
             "resume",
@@ -167,6 +186,8 @@ def test_full_cli_closed_loop_run_approve_resume_and_audit_verify(
             str(target),
             "--hmac-key-env",
             "JAMIE_RESUME_KEY",
+            "--verify-cmd",
+            f"{sys.executable} -c 'import sys; sys.exit(0)'",
         ]
     )
     assert rc_res == 0
@@ -176,9 +197,10 @@ def test_full_cli_closed_loop_run_approve_resume_and_audit_verify(
     assert res_out["findings_patched"] == 1
     assert res_out["findings_replay_blocked"] == 1
     assert res_out["findings_closed"] == 1
-    assert res_out["active_defense_applied"] == 1
+    assert res_out["active_defense_applied"] == 0
+    assert res_out["active_defense_dry_runs"] == 1
 
-    # 5. jamie audit verify --hmac-key-env verifies both hash chain and every oracle MAC
+    # 5. jamie audit verify --hmac-key-env verifies hash chain, key commitment, approval signatures, and oracle MACs
     rc_aud = cli_main(["audit", "verify", "--db", str(db_path), "--hmac-key-env", "JAMIE_RESUME_KEY"])
     assert rc_aud == 0
     aud_out = json.loads(capsys.readouterr().out)
