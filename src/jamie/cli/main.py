@@ -26,6 +26,8 @@ def _verify_chain(bb: Blackboard) -> tuple[bool, str | None]:
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
+    from jamie.policy.roe import validate_roe_window
+
     checks: dict[str, object] = {
         "python_version": sys.version.split()[0],
         "python_ok": sys.version_info >= (3, 12),
@@ -35,6 +37,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     if args.models:
         cfg = load_models_config(Path(args.models))
         checks["models_profiles"] = sorted(cfg.profiles.keys())
+    if getattr(args, "roe", None):
+        roe = load_roe(Path(args.roe))
+        warn = validate_roe_window(roe, warn_days=90)
+        checks["roe_window_ok"] = True
+        checks["roe_window_warning"] = warn
+        if warn:
+            print(warn, file=sys.stderr)
     print(json.dumps(checks, indent=2))
     return 0 if checks["python_ok"] and checks["git_installed"] else 1
 
@@ -228,6 +237,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
 
 def _cmd_roe_sign(args: argparse.Namespace) -> int:
     import os
+    from datetime import UTC, datetime, timedelta
 
     import yaml
 
@@ -238,11 +248,29 @@ def _cmd_roe_sign(args: argparse.Namespace) -> int:
         raise ValueError(f"Environment variable {args.hmac_key_env!r} is empty or unset")
     roe = load_roe(Path(args.roe))
     raw = roe.model_dump(mode="json")
+    window_days = getattr(args, "window_days", None)
+    if window_days is not None:
+        if window_days < 1:
+            raise ValueError("--window-days must be >= 1")
+        now = datetime.now(UTC)
+        raw["authorization"]["window_utc"] = {
+            "start": (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "end": (now + timedelta(days=window_days)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
     raw["authorization"]["signature"]["scheme"] = "hmac-sha256"
     raw["authorization"]["signature"]["value"] = sign_roe_hmac(raw, secret)
     out_path = Path(args.out)
     out_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
-    print(json.dumps({"signed_roe": str(out_path), "mission_id": roe.mission_id}, indent=2))
+    print(
+        json.dumps(
+            {
+                "signed_roe": str(out_path),
+                "mission_id": roe.mission_id,
+                "window_utc": raw["authorization"]["window_utc"],
+            },
+            indent=2,
+        )
+    )
     return 0
 
 
@@ -250,8 +278,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="jamie", description="Jamie Active Defense & Hardening Swarm CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_doc = sub.add_parser("doctor", help="Check runtime environment and optional models.yaml")
+    p_doc = sub.add_parser("doctor", help="Check runtime environment, optional models.yaml, and optional roe.yaml window")
     p_doc.add_argument("--models", type=str, default=None, help="Path to models.yaml")
+    p_doc.add_argument("--roe", type=str, default=None, help="Optional path to roe.yaml to check active window (<90d warns)")
     p_doc.set_defaults(func=_cmd_doctor)
 
     p_demo = sub.add_parser("demo", help="Run a zero-config deterministic demo (no API keys, no Docker) and write report.md + report.sarif")
@@ -327,6 +356,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_roe_sign.add_argument("--roe", required=True, type=str)
     p_roe_sign.add_argument("--out", required=True, type=str)
     p_roe_sign.add_argument("--hmac-key-env", required=True, type=str)
+    p_roe_sign.add_argument("--window-days", type=int, default=None, help="Set relative authorization window (now .. now + N days)")
     p_roe_sign.set_defaults(func=_cmd_roe_sign)
 
     return parser

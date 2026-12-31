@@ -1,7 +1,7 @@
 # Jamie — Autonomous Active Defense & Hardening Swarm (Design Document)
 
-> **Project**: **Jamie** (`jamie`)  
-> **Version**: v1.2 — *Design Baseline (Ready for Phase 1)* (see [Changelog](#changelog))  
+> **Project**: **Jamie** (`jamie-swarm` on PyPI, `jamie` CLI)  
+> **Version**: v1.2 — *Phase 1 exit criteria met in `v0.1.7`; see [BENCHMARK.md](../BENCHMARK.md) §2 & [docs/STATUS.md](STATUS.md)*  
 > **Category**: Model-Agnostic, Closed-Loop Active Defense & Hardening Swarm  
 > **Scope**: Software, System Architecture, Infrastructure-as-Code, and Runtime Detection/Response
 

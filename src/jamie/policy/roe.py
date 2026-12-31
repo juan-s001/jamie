@@ -137,6 +137,28 @@ def sign_roe_hmac(raw_dict: dict[str, Any], secret_key: str) -> str:
     return hmac.new(secret_key.encode("utf-8"), payload, hashlib.sha256).hexdigest()
 
 
+def validate_roe_window(
+    roe: RoEConfig,
+    *,
+    warn_days: int = 90,
+    now_utc: datetime | None = None,
+) -> str | None:
+    """Fail closed if RoE window is inactive; return a warning message if expiring within `warn_days`."""
+    now = now_utc or datetime.now(UTC)
+    if not roe.authorization.window_utc.is_active(now):
+        raise RoEValidationError(
+            f"RoE authorization window is not active: {roe.authorization.window_utc.start} .. {roe.authorization.window_utc.end}"
+        )
+    end_dt = datetime.fromisoformat(roe.authorization.window_utc.end.replace("Z", "+00:00"))
+    remaining_days = (end_dt - now).total_seconds() / 86400.0
+    if remaining_days < warn_days:
+        return (
+            f"WARNING: RoE {roe.mission_id!r} expires in {remaining_days:.1f} days "
+            f"({roe.authorization.window_utc.end}); rotate with `jamie roe sign --window-days 90`."
+        )
+    return None
+
+
 def verify_roe_authorization(
     roe: RoEConfig,
     *,
@@ -145,10 +167,7 @@ def verify_roe_authorization(
     now_utc: datetime | None = None,
 ) -> None:
     """Fail-closed verification of RoE time window and cryptographic signature (§7.1)."""
-    if not roe.authorization.window_utc.is_active(now_utc):
-        raise RoEValidationError(
-            f"RoE authorization window is not active: {roe.authorization.window_utc.start} .. {roe.authorization.window_utc.end}"
-        )
+    validate_roe_window(roe, warn_days=0, now_utc=now_utc)
 
     sig = roe.authorization.signature
     if not sig.value:
