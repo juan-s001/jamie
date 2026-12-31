@@ -714,3 +714,105 @@ def resume_mission(
         )
     finally:
         bb.close()
+
+
+def run_demo(*, output_dir: Path, target_repo: Path | None = None) -> dict[str, object]:
+    """Run a zero-config deterministic demo mission (zero API keys, zero Docker) and write report.md + report.sarif."""
+    import secrets as _secrets
+    from datetime import UTC, datetime, timedelta
+
+    import yaml
+
+    from jamie.policy.roe import sign_roe_hmac
+    from jamie.reporting.exporter import export_report
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    repo_root = Path(__file__).resolve().parents[3]
+
+    demo_target = target_repo
+    if demo_target is None:
+        bundled_lab = repo_root / "lab" / "app"
+        if bundled_lab.is_dir():
+            demo_target = bundled_lab
+        else:
+            demo_target = output_dir / "demo_target"
+            demo_target.mkdir(parents=True, exist_ok=True)
+            (demo_target / "app.py").write_text(
+                "\n".join(
+                    [
+                        "def get_record(cur, rec_id):",
+                        "    return cur.execute(f'SELECT * FROM records WHERE id = {rec_id}')",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+    demo_secret = _secrets.token_hex(16)
+    now = datetime.now(UTC)
+    mission_id = "jamie-demo"
+    roe_dict: dict[str, object] = {
+        "version": "1.0",
+        "mission_id": mission_id,
+        "authorization": {
+            "asset_owner": "Jamie Local Demo",
+            "contact": "demo@localhost",
+            "window_utc": {
+                "start": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "end": (now + timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
+            "legal_basis": "Local isolated demo",
+            "signature": {"scheme": "hmac-sha256", "signer": "jamie-demo", "value": ""},
+        },
+        "scope": {"repos": [str(demo_target.resolve())], "urls": []},
+        "autonomy": {"tier": 2, "checkpoint_timeout_s": 300, "optional_agents": []},
+        "budgets": {"max_cost_usd_mission": 0.0, "max_retries_per_finding": 2},
+    }
+    auth_dict = roe_dict["authorization"]
+    assert isinstance(auth_dict, dict)
+    sig_dict = auth_dict["signature"]
+    assert isinstance(sig_dict, dict)
+    sig_dict["value"] = sign_roe_hmac(roe_dict, demo_secret)
+
+    roe_path = output_dir / "roe.demo.yaml"
+    roe_path.write_text(yaml.safe_dump(roe_dict, sort_keys=False), encoding="utf-8")
+    db_path = output_dir / "jamie_demo.db"
+    if db_path.exists():
+        db_path.unlink()
+
+    summary = run_mission(
+        roe_path=roe_path,
+        db_path=db_path,
+        target_repo=demo_target,
+        dry_run=False,
+        hmac_key=demo_secret,
+    )
+
+    bb = Blackboard(db_path)
+    try:
+        bb.verify_chain(hmac_key=demo_secret)
+        md_text = export_report(bb, mission_id=mission_id, fmt="markdown")
+        sarif_text = export_report(bb, mission_id=mission_id, fmt="sarif")
+    finally:
+        bb.close()
+
+    report_md = output_dir / "report.md"
+    report_sarif = output_dir / "report.sarif"
+    report_md.write_text(md_text, encoding="utf-8")
+    report_sarif.write_text(sarif_text, encoding="utf-8")
+
+    return {
+        "mission_id": summary.mission_id,
+        "status": summary.status,
+        "target_repo": str(demo_target),
+        "candidates_found": summary.candidates_found,
+        "iac_findings": summary.iac_findings,
+        "detection_rules_passed": summary.detection_rules_passed,
+        "quality_passed": summary.quality_passed,
+        "pending_checkpoints": summary.pending_checkpoints,
+        "audit_chain_events": summary.audit_chain_events,
+        "audit_chain_valid": True,
+        "report_md": str(report_md),
+        "report_sarif": str(report_sarif),
+        "db_path": str(db_path),
+    }

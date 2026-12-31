@@ -124,19 +124,39 @@ Three additional specialists are included as **opt-in YAML configs** (off by def
 - **Tamper-evident audit log**: Every event on the SQLite WAL (or PostgreSQL) blackboard is SHA-256 hash-chained and verifiable with `jamie audit verify`.
 - **Tier 3 Active Defense**: Containment playbooks require at least two independent telemetry signals, HMAC signatures, a dry-run check, explicit human `CP-5` approval (with nonce replay protection), and automatic TTL rollback.
 
-## Getting Started
+## Try It in 5 Minutes (Zero API Keys, Zero Docker)
 
-You'll need **Python 3.12+** (works on Linux, macOS, and Windows via WSL2). Docker is optional for unit tests and required for container sandboxes.
+You'll need **Python 3.12+** (Linux, macOS, or Windows via WSL2). Docker is optional for deterministic discovery and required only for container sandboxes.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+git clone https://github.com/juan-s001/jamie.git && cd jamie
+python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-# Check your local environment and model config
-jamie doctor --models ./configs/models.example.yaml
+# 1. Verify local environment
+jamie doctor
 
-# Run the test suite
+# 2. Run the zero-config deterministic demo against the bundled lab
+jamie demo --output-dir ./jamie-demo-out
+```
+
+Expected output:
+
+```text
+Jamie Demo Complete (jamie-demo)
+  Target:              .../lab/app
+  Mission Status:      PAUSED_ON_CHECKPOINT
+  Candidates Found:    1
+  IaC Findings:        ...
+  Blue Team Rules OK:  1
+  Pending CP-4 Gates:  1
+  Audit Chain & MACs:  VALID (... events)
+  Markdown Report:     jamie-demo-out/report.md
+  SARIF 2.1.0 Report:  jamie-demo-out/report.sarif
+```
+
+```bash
+# Run the full test & adversarial safety suite
 pytest -v
 ```
 

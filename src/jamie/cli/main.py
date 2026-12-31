@@ -39,6 +39,29 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if checks["python_ok"] and checks["git_installed"] else 1
 
 
+def _cmd_demo(args: argparse.Namespace) -> int:
+    from jamie.runtime.runner import run_demo
+
+    result = run_demo(
+        output_dir=Path(args.output_dir),
+        target_repo=Path(args.target) if getattr(args, "target", None) else None,
+    )
+    if getattr(args, "json_output", False):
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"Jamie Demo Complete ({result['mission_id']})")
+        print(f"  Target:              {result['target_repo']}")
+        print(f"  Mission Status:      {result['status']}")
+        print(f"  Candidates Found:    {result['candidates_found']}")
+        print(f"  IaC Findings:        {result['iac_findings']}")
+        print(f"  Blue Team Rules OK:  {result['detection_rules_passed']}")
+        print(f"  Pending CP-4 Gates:  {len(result['pending_checkpoints'])}")
+        print(f"  Audit Chain & MACs:  VALID ({result['audit_chain_events']} events)")
+        print(f"  Markdown Report:     {result['report_md']}")
+        print(f"  SARIF 2.1.0 Report:  {result['report_sarif']}")
+    return 0
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     import os
 
@@ -230,6 +253,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc = sub.add_parser("doctor", help="Check runtime environment and optional models.yaml")
     p_doc.add_argument("--models", type=str, default=None, help="Path to models.yaml")
     p_doc.set_defaults(func=_cmd_doctor)
+
+    p_demo = sub.add_parser("demo", help="Run a zero-config deterministic demo (no API keys, no Docker) and write report.md + report.sarif")
+    p_demo.add_argument("--output-dir", type=str, default="./jamie-demo-out", help="Directory for demo DB and reports")
+    p_demo.add_argument("--target", type=str, default=None, help="Optional target directory override (defaults to bundled lab/app)")
+    p_demo.add_argument("--json", dest="json_output", action="store_true", help="Print structured JSON output")
+    p_demo.set_defaults(func=_cmd_demo)
 
     p_run = sub.add_parser("run", help="Run a mission against a target repo from roe.yaml")
     p_run.add_argument("--roe", required=True, type=str, help="Path to roe.yaml")
