@@ -2,11 +2,12 @@
 
 All notable changes to Jamie are documented in this file.
 
-## [Unreleased]
+## [0.1.6] — 2026-12-31
 
-- Canonical verbatim Apache-2.0 `LICENSE` text, `pyproject.toml` classifiers, `docs/STATUS.md`, and `README.md` positioning/comparison.
+- Canonical verbatim Apache-2.0 `LICENSE` text (GitHub SPDX verified as `Apache-2.0`), `pyproject.toml` classifiers, `docs/STATUS.md`, `CHANGELOG.md`, and `README.md` positioning/comparison.
 - Dedicated adversarial safety test suite (`tests/test_adversarial_safety.py`) linked from `SECURITY.md`.
-- Zero-config `jamie demo` command and frozen CWE benchmark (`BENCHMARK.md`) verified in CI on Python 3.12 and 3.13.
+- Zero-config `jamie demo` command + "Try it in 5 Minutes" README block.
+- Frozen 20-case CWE benchmark corpus (`benchmarks/frozen_cwe_corpus_v1.yaml`), `BENCHMARK.md`, and Python 3.12 + 3.13 CI matrix.
 
 ## [0.1.5] — 2026-12-31
 

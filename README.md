@@ -178,9 +178,12 @@ jamie report --db ./jamie.db --mission jamie-local-lab --format markdown|json|sa
 
 ## Docs
 
+- [Implementation Status (What Works Today vs. Roadmap)](docs/STATUS.md)
+- [Benchmarks (Frozen CWE Corpus & Adversarial Safety)](BENCHMARK.md)
 - [Architecture & Design Document (v1.2)](docs/DESIGN.md)
 - [Ecosystem Analysis](docs/ECOSYSTEM_ANALYSIS.md)
-- [Security Policy](SECURITY.md)
+- [Security Policy & Adversarial Matrix](SECURITY.md)
+- [Changelog](CHANGELOG.md)
 
 ## License
 
