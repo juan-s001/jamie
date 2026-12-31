@@ -184,7 +184,12 @@ def run_mission(
         orch.transition_mission(MissionState.RUNNING, reason="preflight_passed")
 
         # 1. Deterministic discovery, IaC check, attack-surface graph, and AST quality gate
-        sse = SecuritySystemsEngineerAgent(mission_id=roe.mission_id, blackboard=bb, policy=policy)
+        sse = SecuritySystemsEngineerAgent(
+            mission_id=roe.mission_id,
+            blackboard=bb,
+            policy=policy,
+            oracle_secret=oracle_secret,
+        )
         iac_res = sse.evaluate_iac(resolved_target) if resolved_target.exists() else None
         iac_count = len(iac_res.findings) if iac_res is not None else 0
 

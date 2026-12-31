@@ -62,11 +62,21 @@ def _collect_hotspots(blackboard: Blackboard, mission_id: str) -> list[dict[str,
     return hotspots
 
 
+def _collect_iac_findings(blackboard: Blackboard, mission_id: str) -> list[dict[str, Any]]:
+    iac_findings: list[dict[str, Any]] = []
+    for ev in blackboard.list_events(mission_id=mission_id):
+        if ev.event_type in (EventType.ORACLE_PASSED, EventType.ORACLE_FAILED):
+            if ev.payload.get("kind") == "iac_scan" and isinstance(ev.payload.get("findings"), list):
+                iac_findings = list(ev.payload["findings"])
+    return iac_findings
+
+
 def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdown") -> str:
     """Export mission findings and audit summary in `markdown`, `json`, or `sarif` (2.1.0)."""
     findings_map = _collect_findings_summary(blackboard, mission_id)
     findings = list(findings_map.values())
     hotspots = _collect_hotspots(blackboard, mission_id)
+    iac_findings = _collect_iac_findings(blackboard, mission_id)
     hash_ok, hash_err = _verify_chain_status(blackboard)
 
     if fmt == "json":
@@ -76,6 +86,7 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
                 "audit_chain_valid": hash_ok,
                 "audit_chain_error": hash_err,
                 "findings": findings,
+                "iac_findings": iac_findings,
                 "complexity_hotspots": hotspots,
             },
             indent=2,
@@ -135,6 +146,7 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
             "",
             f"- **Audit Hash Chain**: {'VALID' if hash_ok else f'INVALID ({hash_err})'}",
             f"- **Total Findings**: {len(findings)}",
+            f"- **IaC Findings**: {len(iac_findings)}",
             f"- **Complexity Hotspots**: {len(hotspots)}",
             "",
             "| Finding ID | State | Reviewer | CWE | Location | Title |",
@@ -150,6 +162,21 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
                 f"| `{f['finding_id']}` | `{f['state']}` | `{rev}` | `{f.get('cwe') or '-'}` | "
                 f"`{f['file_path']}:{f['line_start']}` | {f['title']} |"
             )
+        if iac_findings:
+            lines.extend(
+                [
+                    "",
+                    "## IaC Findings",
+                    "",
+                    "| Rule ID | Severity | Location | Message |",
+                    "| :--- | :--- | :--- | :--- |",
+                ]
+            )
+            for item in iac_findings:
+                lines.append(
+                    f"| `{item.get('rule_id', '?')}` | `{item.get('severity', '?')}` | "
+                    f"`{item.get('file_path', '?')}:{item.get('line_number', 1)}` | {item.get('message', '')} |"
+                )
         if hotspots:
             lines.extend(
                 [

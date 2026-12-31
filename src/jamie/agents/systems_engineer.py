@@ -40,7 +40,14 @@ class ArchitectureDecisionRecord(StrictModel):
 class SecuritySystemsEngineerAgent(BaseSpecialistAgent):
     """Produces STRIDE threat models, ADRs, IaC evaluations, and raises CP-1 / CP-3 checkpoints."""
 
-    def __init__(self, *, mission_id: str, blackboard: Blackboard, policy: PolicyEngine) -> None:
+    def __init__(
+        self,
+        *,
+        mission_id: str,
+        blackboard: Blackboard,
+        policy: PolicyEngine,
+        oracle_secret: bytes | None = None,
+    ) -> None:
         super().__init__(
             agent_id="security_systems_engineer",
             mission_id=mission_id,
@@ -48,6 +55,7 @@ class SecuritySystemsEngineerAgent(BaseSpecialistAgent):
             policy=policy,
             advisory_only=False,
         )
+        self._oracle_secret = oracle_secret
 
     def build_stride_model(self, *, component: str, exposed_endpoints: list[str]) -> list[StrideThreat]:
         self._authorize("repo.read_file")
@@ -125,5 +133,29 @@ class SecuritySystemsEngineerAgent(BaseSpecialistAgent):
         )
 
     def evaluate_iac(self, repo_root: Path) -> IaCOracleResult:
+        from jamie.core.blackboard import compute_oracle_mac
+
         self._authorize("scanner.iac_policy")
-        return IaCOracle().scan_directory(repo_root)
+        res = IaCOracle().scan_directory(repo_root)
+        ev_type = EventType.ORACLE_PASSED if res.passed else EventType.ORACLE_FAILED
+        payload = {"kind": "iac_scan", "requested_by": self.agent_id, **res.model_dump(mode="json")}
+        mac = (
+            compute_oracle_mac(
+                self._oracle_secret,
+                mission_id=self.mission_id,
+                finding_id=None,
+                actor="oracle.iac",
+                event_type=ev_type,
+                payload=payload,
+            )
+            if self._oracle_secret is not None
+            else None
+        )
+        self._bb.append_event(
+            mission_id=self.mission_id,
+            actor="oracle.iac",
+            event_type=ev_type,
+            payload=payload,
+            writer_mac=mac,
+        )
+        return res
