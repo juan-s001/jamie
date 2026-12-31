@@ -14,11 +14,19 @@ class QualityCheckResult(StrictModel):
     detail: str
 
 
+class ComplexityHotspot(StrictModel):
+    file_path: str
+    function_name: str
+    line_number: int
+    cc: int
+
+
 class QualityGateReport(StrictModel):
     passed: bool
     checks: list[QualityCheckResult]
     max_cyclomatic_complexity: int
     syntax_errors: int
+    hotspots: list[ComplexityHotspot] = []
 
 
 def _cyclomatic_complexity(fn_node: ast.AST) -> int:
@@ -31,6 +39,15 @@ def _cyclomatic_complexity(fn_node: ast.AST) -> int:
     return complexity
 
 
+def _display_path(path: Path, base_dir: Path | None) -> str:
+    if base_dir is None:
+        return path.name
+    try:
+        return path.resolve().relative_to(base_dir.resolve()).as_posix()
+    except ValueError:
+        return path.name
+
+
 class QualityGateOracle:
     """Evaluates Python files for syntax errors, cyclomatic complexity, and bare except blocks."""
 
@@ -39,12 +56,14 @@ class QualityGateOracle:
         files: list[Path],
         *,
         max_complexity: int = 12,
+        base_dir: Path | None = None,
     ) -> QualityGateReport:
         checks: list[QualityCheckResult] = []
         syntax_errors = 0
         highest_complexity = 0
         bare_excepts: list[str] = []
         over_complex: list[str] = []
+        hotspots: list[ComplexityHotspot] = []
 
         for path in files:
             source = path.read_text(encoding="utf-8", errors="replace")
@@ -55,6 +74,7 @@ class QualityGateOracle:
                 checks.append(QualityCheckResult(name=f"syntax:{path.name}", passed=False, detail=str(exc)))
                 continue
 
+            rel = _display_path(path, base_dir)
             for node in ast.walk(tree):
                 if isinstance(node, ast.ExceptHandler) and node.type is None:
                     bare_excepts.append(f"{path.name}:{node.lineno}")
@@ -63,6 +83,16 @@ class QualityGateOracle:
                     highest_complexity = max(highest_complexity, cc)
                     if cc > max_complexity:
                         over_complex.append(f"{path.name}:{node.name}(cc={cc})")
+                        hotspots.append(
+                            ComplexityHotspot(
+                                file_path=rel,
+                                function_name=node.name,
+                                line_number=node.lineno,
+                                cc=cc,
+                            )
+                        )
+
+        hotspots.sort(key=lambda h: (-h.cc, h.file_path, h.line_number))
 
         checks.append(
             QualityCheckResult(
@@ -96,4 +126,5 @@ class QualityGateOracle:
             checks=checks,
             max_cyclomatic_complexity=highest_complexity,
             syntax_errors=syntax_errors,
+            hotspots=hotspots,
         )

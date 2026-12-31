@@ -38,11 +38,12 @@ class QualityEngineerAgent(BaseSpecialistAgent):
         files: list[Path],
         finding_id: str | None = None,
         max_complexity: int = 12,
+        base_dir: Path | None = None,
     ) -> QualityGateReport:
         from jamie.core.blackboard import compute_oracle_mac
 
         self._authorize("quality.run_gates", finding_id=finding_id)
-        report = self._oracle.evaluate_files(files, max_complexity=max_complexity)
+        report = self._oracle.evaluate_files(files, max_complexity=max_complexity, base_dir=base_dir)
         ev_type = EventType.ORACLE_PASSED if report.passed else EventType.ORACLE_FAILED
         payload = {"kind": "quality_gate", "requested_by": self.agent_id, **report.model_dump(mode="json")}
         mac = (
