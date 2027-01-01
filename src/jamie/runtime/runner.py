@@ -499,6 +499,7 @@ def _finding_still_present_in_repo(
     file_path: str,
     cwe: str,
     sink_symbol: str,
+    function_name: str = "",
 ) -> bool:
     """Re-run real deterministic AST SAST and route discovery to check if a finding still exists."""
     from jamie.agents.ast_routes import discover_python_routes
@@ -511,8 +512,13 @@ def _finding_still_present_in_repo(
         return False
 
     for sf in scan_python_ast_sast(repo_root):
-        if sf.file_path == file_path and sf.cwe == cwe and (not sink_symbol or sf.sink_symbol == sink_symbol):
-            return True
+        if sf.file_path != file_path or sf.cwe != cwe:
+            continue
+        if sink_symbol and sf.sink_symbol != sink_symbol:
+            continue
+        if function_name and sf.function_name and sf.function_name != function_name:
+            continue
+        return True
     return False
 
 
@@ -760,13 +766,19 @@ def resume_mission(
                     )
                     orch = DeterministicOrchestrator.resume_from_blackboard(bb, roe.mission_id)
 
-            if not cand_file or cand_file not in real_changed_files:
+            from jamie.core.worktree import git_file_has_substantive_diff
+
+            if (
+                not cand_file
+                or cand_file not in real_changed_files
+                or not git_file_has_substantive_diff(resolved_target, cand_file)
+            ):
                 awaiting_evidence += 1
                 continue
 
             swe.record_patch_candidate(
                 finding_id=fid,
-                diff_summary=f"Verified real git diff touching {cand_file} for {cand_cwe} ({fid})",
+                diff_summary=f"Recorded substantive patch candidate diff touching {cand_file} for {cand_cwe} ({fid})",
                 worktree_path=resolved_target,
             )
             if py_files:
@@ -781,10 +793,11 @@ def resume_mission(
                 file_path=cand_file,
                 cwe=cand_cwe,
                 sink_symbol=cand_sink,
+                function_name=cand_func,
             )
             tests_ok = True
             if test_cmd:
-                tests_ok = test_oracle.run_command(test_cmd, cwd=resolved_target).passed
+                tests_ok = test_oracle.run_command(test_cmd, cwd=resolved_target, env=finding_env).passed
 
             replay_res = replay_oracle.verify_fix(
                 base_input=f"{cand_cwe}:{cand_file}:{cand_line}",

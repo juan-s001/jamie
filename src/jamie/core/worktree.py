@@ -146,6 +146,37 @@ def git_changed_files(worktree_path: Path) -> list[str]:
     return changed
 
 
+def git_file_has_substantive_diff(worktree_path: Path, rel_file: str) -> bool:
+    """Return True only if `rel_file` has at least one non-blank, non-comment code change vs HEAD."""
+    norm = normalize_posix_path(rel_file)
+    proc = subprocess.run(
+        ["git", "-C", str(worktree_path), "diff", "-U0", "HEAD", "--", norm],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    diff_text = proc.stdout
+    if not diff_text.strip():
+        # Untracked new file: check if file exists and contains any non-comment code line
+        candidate = (worktree_path / norm).resolve()
+        if not candidate.is_file():
+            return False
+        for line in candidate.read_text(encoding="utf-8", errors="replace").splitlines():
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#"):
+                return True
+        return False
+
+    for line in diff_text.splitlines():
+        if line.startswith(("+++", "---", "@@")):
+            continue
+        if line.startswith(("+", "-")):
+            content = line[1:].strip()
+            if content and not content.startswith("#"):
+                return True
+    return False
+
+
 def create_isolated_worktree(repo_path: Path, worktree_path: Path, commit_sha: str) -> Path:
     """Create a detached isolated git worktree at commit_sha."""
     worktree_path.parent.mkdir(parents=True, exist_ok=True)

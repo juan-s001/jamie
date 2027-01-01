@@ -21,6 +21,23 @@ class StaticFinding(StrictModel):
     severity: str
     title: str
     summary: str
+    function_name: str = ""
+
+
+def _enclosing_function_for_line(tree: ast.AST, lineno: int) -> str:
+    """Return the innermost enclosing function/method name for `lineno`, or '' for module scope."""
+    best_name = ""
+    best_span = 10**9
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            start = getattr(node, "lineno", 0)
+            end = getattr(node, "end_lineno", start) or start
+            if start <= lineno <= end:
+                span = end - start
+                if span < best_span:
+                    best_span = span
+                    best_name = node.name
+    return best_name
 
 
 def _is_dynamic_string_expr(expr: ast.expr) -> bool:
@@ -317,5 +334,10 @@ def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
         from jamie.agents.sast_rules import run_registered_rules
 
         findings.extend(run_registered_rules(rel, tree, StaticFinding))
+        for idx, sf in enumerate(findings):
+            if sf.file_path == rel and not sf.function_name:
+                fn_name = _enclosing_function_for_line(tree, sf.line_number)
+                if fn_name:
+                    findings[idx] = sf.model_copy(update={"function_name": fn_name})
 
     return findings

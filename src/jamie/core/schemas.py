@@ -142,6 +142,7 @@ class Candidate(StrictModel):
     title: str = Field(min_length=1, max_length=256)
     source_tool: str = Field(min_length=1, max_length=64)
     line_number: int = Field(default=1, ge=1)
+    function_name: str = Field(default="", max_length=256)
     severity: str = Field(default="medium", pattern=r"^(critical|high|medium|low|info)$")
     summary: str = Field(default="", max_length=4000)
 

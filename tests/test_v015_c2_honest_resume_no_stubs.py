@@ -172,8 +172,8 @@ def test_resume_rejects_dummy_comment_edit_that_does_not_fix_vulnerability(
     ) == 0
     res_out = json.loads(capsys.readouterr().out)
     assert res_out["findings_verified"] == 1
-    assert res_out["findings_patched"] == 1
-    # Replay re-scan MUST detect SQLi is still present and refuse to close!
+    # Comment-only diff is rejected before PATCH_CANDIDATE by the substantive diff guard
+    assert res_out["findings_patched"] == 0
     assert res_out["findings_replay_blocked"] == 0
     assert res_out["findings_closed"] == 0
     assert res_out["findings_awaiting_evidence"] == 1

@@ -140,6 +140,7 @@ class SecurityEngineerAgent(BaseSpecialistAgent):
                 title=sf.title,
                 source_tool="purpleguard" if sast_backend == "purpleguard" else "ast_sast",
                 line_number=sf.line_number,
+                function_name=sf.function_name,
                 severity=sf.severity,
                 summary=sf.summary,
             )
