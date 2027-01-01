@@ -654,8 +654,17 @@ def resume_mission(
             cand_file = str(meta.get("file_path") or "")
             cand_cwe = str(meta.get("cwe") or "CWE-000")
             cand_sink = str(meta.get("sink_symbol") or "")
+            cand_func = str(meta.get("function_name") or "")
             cand_title = str(meta.get("title") or fid)
             cand_line = int(meta.get("line_number") or meta.get("line_start") or 1)
+            finding_env = {
+                "JAMIE_FINDING_ID": fid,
+                "JAMIE_FINDING_CWE": cand_cwe,
+                "JAMIE_FINDING_FILE": cand_file,
+                "JAMIE_FINDING_LINE": str(cand_line),
+                "JAMIE_FINDING_SINK": cand_sink,
+                "JAMIE_FINDING_FUNCTION": cand_func,
+            }
 
             if roe.autonomy.tier == 1:
                 orch.transition_finding(fid, FindingState.UNVERIFIED_PROPOSAL, guard="tier1_proposal")
@@ -680,13 +689,32 @@ def resume_mission(
                 raw_ev = f"verification_probe:{fid}:{verdict.detail}"
             else:
                 assert verify_cmd is not None
-                cmd_res = test_oracle.run_command(verify_cmd, cwd=resolved_target)
+                if len(verify_cmd) == 1 and Path(verify_cmd[0]).name.lower() in ("true", "true.exe", ":"):
+                    raise ValueError(
+                        f"Refusing vacuous no-op --verify-cmd {verify_cmd!r}; supply a real per-finding verifier "
+                        "script reading JAMIE_FINDING_* env vars or {finding_id}/{file}/{line}/{cwe} placeholders"
+                    )
+                placeholders = {
+                    "{finding_id}": fid,
+                    "{cwe}": cand_cwe,
+                    "{file}": cand_file,
+                    "{line}": str(cand_line),
+                    "{sink}": cand_sink,
+                    "{function}": cand_func,
+                }
+                rendered_cmd: list[str] = []
+                for tok in verify_cmd:
+                    out_tok = tok
+                    for ph, val in placeholders.items():
+                        out_tok = out_tok.replace(ph, val)
+                    rendered_cmd.append(out_tok)
+                cmd_res = test_oracle.run_command(rendered_cmd, cwd=resolved_target, env=finding_env)
                 verdict = PredicateVerdict(
                     verified=cmd_res.passed,
                     predicate_type="command_verifier",
-                    detail=f"Command {verify_cmd!r} exited with code {cmd_res.returncode}",
+                    detail=f"Command {rendered_cmd!r} exited with code {cmd_res.returncode} for finding {fid}",
                 )
-                raw_ev = f"verify_cmd:{verify_cmd!r}:rc={cmd_res.returncode}:stdout={cmd_res.stdout_ref}"
+                raw_ev = f"verify_cmd:{fid}:{rendered_cmd!r}:rc={cmd_res.returncode}:stdout={cmd_res.stdout_ref}"
 
             ver_oracle.record_verdict(
                 finding_id=fid,

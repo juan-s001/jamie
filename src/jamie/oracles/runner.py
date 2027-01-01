@@ -107,12 +107,19 @@ class TestOracle:
         *,
         cwd: Path,
         timeout_s: int = 120,
+        env: dict[str, str] | None = None,
     ) -> TestOracleResult:
+        import os
+
         if not command:
             raise ValueError("Test command must not be empty")
+        run_env = dict(os.environ)
+        if env:
+            run_env.update(env)
         proc = subprocess.run(
             command,
             cwd=str(cwd),
+            env=run_env,
             capture_output=True,
             text=True,
             timeout=timeout_s,
