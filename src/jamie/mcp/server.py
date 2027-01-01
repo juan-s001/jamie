@@ -95,80 +95,97 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
 ]
 
 
+def _tool_scan(arguments: dict[str, Any]) -> dict[str, Any]:
+    target = str(arguments.get("target") or ".")
+    sast_backend = str(arguments.get("sast_backend") or "builtin")
+    fail_on = str(arguments.get("fail_on") or "high")
+    res = run_scan(Path(target), sast_backend=sast_backend, fail_on=fail_on)
+    return {k: v for k, v in res.items() if k != "sarif"}
+
+
+def _tool_run_lab(arguments: dict[str, Any]) -> dict[str, Any]:
+    runs = max(1, min(5, int(arguments.get("runs") or 1)))
+    repo_root = Path(__file__).resolve().parents[3]
+    proof_script = repo_root / "benchmarks" / "run_lab_closed_loop.py"
+    if not proof_script.is_file():
+        raise FileNotFoundError(f"Lab proof script not found: {proof_script}")
+    spec = importlib.util.spec_from_file_location("jamie_mcp_lab_proof", proof_script)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return dict(mod.run_lab_proof(runs=runs))
+
+
+def _tool_status(arguments: dict[str, Any]) -> dict[str, Any]:
+    db_path = Path(str(arguments["db"]))
+    mission_id = str(arguments["mission"])
+    if not db_path.is_file():
+        raise FileNotFoundError(f"Blackboard DB not found: {db_path}")
+    bb = Blackboard(db_path)
+    try:
+        events = bb.list_events(mission_id=mission_id)
+        try:
+            bb.verify_chain()
+            valid, err = True, None
+        except ChainTamperError as exc:
+            valid, err = False, str(exc)
+        return {
+            "mission_id": mission_id,
+            "event_count": len(events),
+            "audit_chain_valid": valid,
+            "audit_chain_error": err,
+        }
+    finally:
+        bb.close()
+
+
+def _tool_audit_verify(arguments: dict[str, Any]) -> dict[str, Any]:
+    db_path = Path(str(arguments["db"]))
+    if not db_path.is_file():
+        raise FileNotFoundError(f"Blackboard DB not found: {db_path}")
+    hmac_env = arguments.get("hmac_key_env")
+    hmac_key = os.environ.get(str(hmac_env)) if hmac_env else None
+    bb = Blackboard(db_path)
+    try:
+        try:
+            count = bb.verify_chain(hmac_key=hmac_key)
+            return {"valid": True, "events_verified": count, "oracle_mac_verified": bool(hmac_key), "error": None}
+        except ChainTamperError as exc:
+            return {"valid": False, "events_verified": 0, "oracle_mac_verified": bool(hmac_key), "error": str(exc)}
+    finally:
+        bb.close()
+
+
+def _tool_report(arguments: dict[str, Any]) -> dict[str, Any]:
+    db_path = Path(str(arguments["db"]))
+    mission_id = str(arguments["mission"])
+    fmt = str(arguments.get("format") or "json")
+    if fmt not in ("markdown", "json", "sarif"):
+        raise ValueError(f"Unsupported report format: {fmt!r}")
+    if not db_path.is_file():
+        raise FileNotFoundError(f"Blackboard DB not found: {db_path}")
+    bb = Blackboard(db_path)
+    try:
+        rendered = export_report(bb, mission_id=mission_id, fmt=fmt)
+        return {"mission_id": mission_id, "format": fmt, "content": rendered}
+    finally:
+        bb.close()
+
+
+_TOOL_DISPATCH = {
+    "jamie_scan": _tool_scan,
+    "jamie_run_lab": _tool_run_lab,
+    "jamie_status": _tool_status,
+    "jamie_audit_verify": _tool_audit_verify,
+    "jamie_report": _tool_report,
+}
+
+
 def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    if name == "jamie_scan":
-        target = str(arguments.get("target") or ".")
-        sast_backend = str(arguments.get("sast_backend") or "builtin")
-        fail_on = str(arguments.get("fail_on") or "high")
-        res = run_scan(Path(target), sast_backend=sast_backend, fail_on=fail_on)
-        return {k: v for k, v in res.items() if k != "sarif"}
-
-    if name == "jamie_run_lab":
-        runs = max(1, min(5, int(arguments.get("runs") or 1)))
-        repo_root = Path(__file__).resolve().parents[3]
-        proof_script = repo_root / "benchmarks" / "run_lab_closed_loop.py"
-        if not proof_script.is_file():
-            raise FileNotFoundError(f"Lab proof script not found: {proof_script}")
-        spec = importlib.util.spec_from_file_location("jamie_mcp_lab_proof", proof_script)
-        assert spec is not None and spec.loader is not None
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return dict(mod.run_lab_proof(runs=runs))
-
-    if name == "jamie_status":
-        db_path = Path(str(arguments["db"]))
-        mission_id = str(arguments["mission"])
-        if not db_path.is_file():
-            raise FileNotFoundError(f"Blackboard DB not found: {db_path}")
-        bb = Blackboard(db_path)
-        try:
-            events = bb.list_events(mission_id=mission_id)
-            try:
-                bb.verify_chain()
-                valid, err = True, None
-            except ChainTamperError as exc:
-                valid, err = False, str(exc)
-            return {
-                "mission_id": mission_id,
-                "event_count": len(events),
-                "audit_chain_valid": valid,
-                "audit_chain_error": err,
-            }
-        finally:
-            bb.close()
-
-    if name == "jamie_audit_verify":
-        db_path = Path(str(arguments["db"]))
-        if not db_path.is_file():
-            raise FileNotFoundError(f"Blackboard DB not found: {db_path}")
-        hmac_env = arguments.get("hmac_key_env")
-        hmac_key = os.environ.get(str(hmac_env)) if hmac_env else None
-        bb = Blackboard(db_path)
-        try:
-            try:
-                count = bb.verify_chain(hmac_key=hmac_key)
-                return {"valid": True, "events_verified": count, "oracle_mac_verified": bool(hmac_key), "error": None}
-            except ChainTamperError as exc:
-                return {"valid": False, "events_verified": 0, "oracle_mac_verified": bool(hmac_key), "error": str(exc)}
-        finally:
-            bb.close()
-
-    if name == "jamie_report":
-        db_path = Path(str(arguments["db"]))
-        mission_id = str(arguments["mission"])
-        fmt = str(arguments.get("format") or "json")
-        if fmt not in ("markdown", "json", "sarif"):
-            raise ValueError(f"Unsupported report format: {fmt!r}")
-        if not db_path.is_file():
-            raise FileNotFoundError(f"Blackboard DB not found: {db_path}")
-        bb = Blackboard(db_path)
-        try:
-            rendered = export_report(bb, mission_id=mission_id, fmt=fmt)
-            return {"mission_id": mission_id, "format": fmt, "content": rendered}
-        finally:
-            bb.close()
-
-    raise KeyError(f"Unknown MCP tool: {name!r}")
+    handler = _TOOL_DISPATCH.get(name)
+    if handler is None:
+        raise KeyError(f"Unknown MCP tool: {name!r}")
+    return handler(arguments)
 
 
 def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:

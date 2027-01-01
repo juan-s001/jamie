@@ -216,6 +216,60 @@ class DeterministicOrchestrator:
         self._mission.dedup_index[candidate.dedup_key] = candidate.finding_id
         return True, ev
 
+    def _check_finding_guards(
+        self,
+        finding_id: str,
+        proj: FindingProjection,
+        target: FindingState,
+        *,
+        actor: str,
+        is_reviewer_rework: bool,
+        current_head_sha: str | None,
+    ) -> None:
+        if target not in _FINDING_TRANSITIONS[proj.state]:
+            raise InvalidTransitionError(f"Finding {finding_id}: {proj.state} -> {target} is not allowed")
+        if actor != "orchestrator":
+            raise InvalidTransitionError(f"State transitions may only be executed by 'orchestrator' (got {actor!r})")
+        self._check_tier_guards(proj.state, target)
+        self._require_transition_proof(finding_id=finding_id, from_state=proj.state, to_state=target)
+        if proj.state == FindingState.REPLAY_BLOCKED and target == FindingState.REMEDIATING:
+            if not is_reviewer_rework:
+                raise InvalidTransitionError("REPLAY_BLOCKED -> REMEDIATING is reserved for advisory Reviewer rework")
+            if proj.reviewer_reworks >= self._max_reviewer_reworks:
+                raise InvalidTransitionError(
+                    f"Reviewer rework cap ({self._max_reviewer_reworks}) exhausted for {finding_id}"
+                )
+        is_stale_close = (
+            proj.state == FindingState.AWAITING_APPROVAL
+            and target == FindingState.CLOSED
+            and proj.base_commit_sha is not None
+            and current_head_sha is not None
+            and proj.base_commit_sha != current_head_sha
+        )
+        if is_stale_close:
+            raise InvalidTransitionError(
+                f"Stale PatchCandidate for {finding_id}: base_commit_sha={proj.base_commit_sha} != HEAD={current_head_sha}; rebase and re-verify required"
+            )
+        reentering = target == FindingState.REMEDIATING and proj.state in (
+            FindingState.PATCH_CANDIDATE,
+            FindingState.REPLAY_BLOCKED,
+            FindingState.AWAITING_APPROVAL,
+        )
+        if reentering and proj.remediation_retries >= self._max_retries:
+            raise InvalidTransitionError(
+                f"Remediation retry budget ({self._max_retries}) exhausted for {finding_id}; escalate to CP-6"
+            )
+
+    def _check_tier_guards(self, from_state: FindingState, target: FindingState) -> None:
+        if from_state == FindingState.CANDIDATE and target == FindingState.HYPOTHESIS and self._tier < 2:
+            raise InvalidTransitionError("HYPOTHESIS requires autonomy tier >= 2")
+        if from_state == FindingState.CANDIDATE and target == FindingState.UNVERIFIED_PROPOSAL and self._tier != 1:
+            raise InvalidTransitionError("UNVERIFIED_PROPOSAL is only valid in Tier 1")
+        if from_state == FindingState.AWAITING_APPROVAL and target == FindingState.UNVERIFIED_PROPOSAL and self._tier != 1:
+            raise InvalidTransitionError("Tier 1 REQUEST_CHANGES route only valid in Tier 1")
+        if from_state == FindingState.AWAITING_APPROVAL and target == FindingState.REMEDIATING and self._tier < 2:
+            raise InvalidTransitionError("Tier >= 2 REQUEST_CHANGES route requires tier >= 2")
+
     def transition_finding(
         self,
         finding_id: str,
@@ -233,60 +287,14 @@ class DeterministicOrchestrator:
         if proj is None:
             raise KeyError(f"Unknown finding_id: {finding_id}")
 
-        if target not in _FINDING_TRANSITIONS[proj.state]:
-            raise InvalidTransitionError(
-                f"Finding {finding_id}: {proj.state} -> {target} is not allowed"
-            )
-
-        # Tier-specific guards
-        if proj.state == FindingState.CANDIDATE and target == FindingState.HYPOTHESIS and self._tier < 2:
-            raise InvalidTransitionError("HYPOTHESIS requires autonomy tier >= 2")
-        if proj.state == FindingState.CANDIDATE and target == FindingState.UNVERIFIED_PROPOSAL and self._tier != 1:
-            raise InvalidTransitionError("UNVERIFIED_PROPOSAL is only valid in Tier 1")
-        if proj.state == FindingState.AWAITING_APPROVAL and target == FindingState.UNVERIFIED_PROPOSAL and self._tier != 1:
-            raise InvalidTransitionError("Tier 1 REQUEST_CHANGES route only valid in Tier 1")
-        if proj.state == FindingState.AWAITING_APPROVAL and target == FindingState.REMEDIATING and self._tier < 2:
-            raise InvalidTransitionError("Tier >= 2 REQUEST_CHANGES route requires tier >= 2")
-
-        if actor != "orchestrator":
-            raise InvalidTransitionError(
-                f"State transitions may only be executed by 'orchestrator' (got {actor!r})"
-            )
-
-        # Enforce real Blackboard proof for security-critical state transitions
-        self._require_transition_proof(finding_id=finding_id, from_state=proj.state, to_state=target)
-
-        # Advisory Reviewer cap: max 1 rework loop from REPLAY_BLOCKED
-        if proj.state == FindingState.REPLAY_BLOCKED and target == FindingState.REMEDIATING:
-            if not is_reviewer_rework:
-                raise InvalidTransitionError("REPLAY_BLOCKED -> REMEDIATING is reserved for advisory Reviewer rework")
-            if proj.reviewer_reworks >= self._max_reviewer_reworks:
-                raise InvalidTransitionError(
-                    f"Reviewer rework cap ({self._max_reviewer_reworks}) exhausted for {finding_id}"
-                )
-
-        # Stale base_commit_sha check on CP-4 APPROVE -> CLOSED
-        if (
-            proj.state == FindingState.AWAITING_APPROVAL
-            and target == FindingState.CLOSED
-            and proj.base_commit_sha is not None
-            and current_head_sha is not None
-            and proj.base_commit_sha != current_head_sha
-        ):
-            raise InvalidTransitionError(
-                f"Stale PatchCandidate for {finding_id}: base_commit_sha={proj.base_commit_sha} != HEAD={current_head_sha}; rebase and re-verify required"
-            )
-
-        # Retry budget tracking when re-entering REMEDIATING from PATCH_CANDIDATE or REPLAY_BLOCKED
-        if target == FindingState.REMEDIATING and proj.state in (
-            FindingState.PATCH_CANDIDATE,
-            FindingState.REPLAY_BLOCKED,
-            FindingState.AWAITING_APPROVAL,
-        ):
-            if proj.remediation_retries >= self._max_retries:
-                raise InvalidTransitionError(
-                    f"Remediation retry budget ({self._max_retries}) exhausted for {finding_id}; escalate to CP-6"
-                )
+        self._check_finding_guards(
+            finding_id,
+            proj,
+            target,
+            actor=actor,
+            is_reviewer_rework=is_reviewer_rework,
+            current_head_sha=current_head_sha,
+        )
 
         ev = self._bb.append_event(
             mission_id=self._mission_id,
@@ -304,7 +312,6 @@ class DeterministicOrchestrator:
             expected_finding_ver=proj.version,
         )
 
-        # Update projection deterministically
         if target == FindingState.REMEDIATING and proj.state in (
             FindingState.PATCH_CANDIDATE,
             FindingState.REPLAY_BLOCKED,
@@ -319,6 +326,38 @@ class DeterministicOrchestrator:
         proj.version = ev.finding_ver or (proj.version + 1)
         return ev
 
+    def _has_verified_oracle_event(self, finding_id: str) -> bool:
+        from jamie.core.blackboard import CANONICAL_ORACLE_ACTORS
+
+        events = self._bb.list_events(mission_id=self._mission_id, finding_id=finding_id)
+        return any(
+            ev.event_type == EventType.ORACLE_PASSED
+            and ev.actor in CANONICAL_ORACLE_ACTORS
+            and ev.payload.get("verified") is True
+            for ev in events
+        )
+
+    def _has_replay_pass_event(self, finding_id: str) -> bool:
+        events = self._bb.list_events(mission_id=self._mission_id, finding_id=finding_id)
+        return any(
+            ev.event_type == EventType.ORACLE_PASSED
+            and ev.actor == "oracle.replay"
+            and ev.payload.get("patch_holds") is True
+            for ev in events
+        )
+
+    def _has_human_approval_event(self, finding_id: str) -> bool:
+        from jamie.core.blackboard import is_valid_human_actor
+
+        events = self._bb.list_events(mission_id=self._mission_id, finding_id=finding_id)
+        return any(
+            ev.event_type == EventType.CHECKPOINT_RESOLVED
+            and is_valid_human_actor(ev.actor)
+            and ev.payload.get("status") == "RESOLVED"
+            and ev.payload.get("action") == "APPROVE"
+            for ev in events
+        )
+
     def _require_transition_proof(
         self,
         *,
@@ -327,44 +366,18 @@ class DeterministicOrchestrator:
         to_state: FindingState,
     ) -> None:
         """Enforce real Blackboard evidence from canonical oracles or verified human actors."""
-        from jamie.core.blackboard import CANONICAL_ORACLE_ACTORS, is_valid_human_actor
-
         if from_state == FindingState.HYPOTHESIS and to_state == FindingState.VERIFIED:
-            events = self._bb.list_events(mission_id=self._mission_id, finding_id=finding_id)
-            has_oracle_pass = any(
-                ev.event_type == EventType.ORACLE_PASSED
-                and ev.actor in CANONICAL_ORACLE_ACTORS
-                and ev.payload.get("verified") is True
-                for ev in events
-            )
-            if not has_oracle_pass:
+            if not self._has_verified_oracle_event(finding_id):
                 raise InvalidTransitionError(
                     f"Cannot transition {finding_id} to VERIFIED without a passing canonical oracle ORACLE_PASSED event"
                 )
-
         elif from_state == FindingState.PATCH_CANDIDATE and to_state == FindingState.REPLAY_BLOCKED:
-            events = self._bb.list_events(mission_id=self._mission_id, finding_id=finding_id)
-            has_replay_pass = any(
-                ev.event_type == EventType.ORACLE_PASSED
-                and ev.actor == "oracle.replay"
-                and ev.payload.get("patch_holds") is True
-                for ev in events
-            )
-            if not has_replay_pass:
+            if not self._has_replay_pass_event(finding_id):
                 raise InvalidTransitionError(
                     f"Cannot transition {finding_id} to REPLAY_BLOCKED without an oracle.replay pass event"
                 )
-
         elif from_state == FindingState.AWAITING_APPROVAL and to_state == FindingState.CLOSED:
-            events = self._bb.list_events(mission_id=self._mission_id, finding_id=finding_id)
-            has_human_approval = any(
-                ev.event_type == EventType.CHECKPOINT_RESOLVED
-                and is_valid_human_actor(ev.actor)
-                and ev.payload.get("status") == "RESOLVED"
-                and ev.payload.get("action") == "APPROVE"
-                for ev in events
-            )
-            if not has_human_approval:
+            if not self._has_human_approval_event(finding_id):
                 raise InvalidTransitionError(
                     f"Cannot transition {finding_id} to CLOSED without a verified human CHECKPOINT_RESOLVED APPROVE event"
                 )

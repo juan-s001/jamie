@@ -26,41 +26,39 @@ def _normalize_severity(raw: str) -> str:
     return "low"
 
 
+def _item_to_static_finding(item: dict[str, Any], repo_root: Path) -> StaticFinding:
+    file_raw = str(item.get("file") or item.get("file_path") or item.get("path") or "unknown.py")
+    try:
+        rel = Path(file_raw).resolve().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        rel = file_raw.replace("\\", "/")
+    cwe = str(item.get("cwe") or item.get("rule_id") or "CWE-000")
+    rule_id = str(item.get("rule_id") or item.get("sink_symbol") or cwe)
+    line = int(item.get("line") or item.get("line_number") or 1)
+    sev = _normalize_severity(str(item.get("severity") or "medium"))
+    title = str(item.get("title") or item.get("message") or f"PurpleGuard finding {rule_id}")
+    summary = str(item.get("message") or item.get("summary") or title)
+    return StaticFinding(
+        file_path=rel,
+        sink_symbol=rule_id,
+        line_number=max(1, line),
+        cwe=cwe,
+        severity=sev,
+        title=title,
+        summary=summary,
+    )
+
+
 def _parse_purpleguard_json(raw_stdout: str, repo_root: Path) -> list[StaticFinding]:
     """Parse PurpleGuard JSON or SARIF output into Jamie's canonical StaticFinding list."""
     doc = json.loads(raw_stdout)
-    findings: list[StaticFinding] = []
-
-    raw_items: list[dict[str, Any]] = []
     if isinstance(doc, dict) and isinstance(doc.get("findings"), list):
         raw_items = [item for item in doc["findings"] if isinstance(item, dict)]
     elif isinstance(doc, list):
         raw_items = [item for item in doc if isinstance(item, dict)]
-
-    for item in raw_items:
-        file_raw = str(item.get("file") or item.get("file_path") or item.get("path") or "unknown.py")
-        try:
-            rel = Path(file_raw).resolve().relative_to(repo_root.resolve()).as_posix()
-        except ValueError:
-            rel = file_raw.replace("\\", "/")
-        cwe = str(item.get("cwe") or item.get("rule_id") or "CWE-000")
-        rule_id = str(item.get("rule_id") or item.get("sink_symbol") or cwe)
-        line = int(item.get("line") or item.get("line_number") or 1)
-        sev = _normalize_severity(str(item.get("severity") or "medium"))
-        title = str(item.get("title") or item.get("message") or f"PurpleGuard finding {rule_id}")
-        summary = str(item.get("message") or item.get("summary") or title)
-        findings.append(
-            StaticFinding(
-                file_path=rel,
-                sink_symbol=rule_id,
-                line_number=max(1, line),
-                cwe=cwe,
-                severity=sev,
-                title=title,
-                summary=summary,
-            )
-        )
-    return findings
+    else:
+        raw_items = []
+    return [_item_to_static_finding(item, repo_root) for item in raw_items]
 
 
 class PurpleGuardAdapter:

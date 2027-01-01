@@ -187,8 +187,122 @@ def _iter_calls_with_scope(tree: ast.Module) -> list[tuple[ast.Call, ast.AST]]:
     return result
 
 
+def _check_name_call(node: ast.Call, scope: ast.AST, rel: str, lineno: int) -> StaticFinding | None:
+    if isinstance(node.func, ast.Name) and node.func.id in ("eval", "exec"):
+        return StaticFinding(
+            file_path=rel,
+            sink_symbol=node.func.id,
+            line_number=lineno,
+            cwe="CWE-94",
+            severity="critical",
+            title=f"Dynamic code execution via {node.func.id}()",
+            summary=f"Call to {node.func.id}() at {rel}:{lineno} allows arbitrary code execution.",
+        )
+    if isinstance(node.func, ast.Name) and node.func.id == "open":
+        if node.args and _is_dynamic_path_expr(node.args[0]) and not _scope_has_path_guard(scope):
+            return StaticFinding(
+                file_path=rel,
+                sink_symbol="open",
+                line_number=lineno,
+                cwe="CWE-22",
+                severity="high",
+                title="Potential path traversal in open()",
+                summary=(
+                    f"Dynamic path passed to open() at {rel}:{lineno} without "
+                    "is_relative_to()/commonpath() containment check."
+                ),
+            )
+    is_send_file = (isinstance(node.func, ast.Name) and node.func.id == "send_file") or (
+        isinstance(node.func, ast.Attribute) and node.func.attr == "send_file"
+    )
+    if (
+        is_send_file
+        and node.args
+        and (_is_dynamic_path_expr(node.args[0]) or isinstance(node.args[0], ast.Name))
+        and not _scope_has_path_guard(scope)
+    ):
+        return StaticFinding(
+            file_path=rel,
+            sink_symbol="send_file",
+            line_number=lineno,
+            cwe="CWE-22",
+            severity="high",
+            title="Potential path traversal in send_file()",
+            summary=(
+                f"Unguarded path passed to send_file() at {rel}:{lineno}; "
+                "use send_from_directory() or verify is_relative_to()."
+            ),
+        )
+    return None
+
+
+def _check_cmd_or_deser(node: ast.Call, owner: str, attr: str, rel: str, lineno: int) -> StaticFinding | None:
+    is_cmd_sink = (owner == "subprocess" and attr in _SUBPROCESS_FUNCS and _has_shell_true(node)) or (
+        owner == "os" and attr in _OS_CMD_FUNCS
+    )
+    if is_cmd_sink:
+        if owner == "subprocess" and node.args and _all_dynamic_parts_shlex_quoted(node.args[0]):
+            return None
+        return StaticFinding(
+            file_path=rel,
+            sink_symbol=f"{owner}.{attr}",
+            line_number=lineno,
+            cwe="CWE-78",
+            severity="high",
+            title=f"Shell command execution via {owner}.{attr}()",
+            summary=f"Shell invocation at {rel}:{lineno}; pass argument lists with shell=False.",
+        )
+    is_unsafe_deser = (owner == "yaml" and attr == "load" and not _is_safe_yaml_load(node)) or (
+        owner == "pickle" and attr in ("load", "loads")
+    )
+    if is_unsafe_deser:
+        return StaticFinding(
+            file_path=rel,
+            sink_symbol=f"{owner}.{attr}",
+            line_number=lineno,
+            cwe="CWE-502",
+            severity="high",
+            title=f"Unsafe deserialization via {owner}.{attr}()",
+            summary=f"Unsafe loader at {rel}:{lineno}; use yaml.safe_load or JSON.",
+        )
+    return None
+
+
+def _check_attr_call(node: ast.Call, scope: ast.AST, rel: str, lineno: int) -> StaticFinding | None:
+    if not isinstance(node.func, ast.Attribute):
+        return None
+    attr = node.func.attr
+    owner = node.func.value.id if isinstance(node.func.value, ast.Name) else ""
+    if attr in _PATH_IO_METHODS and _is_dynamic_path_expr(node.func.value) and not _scope_has_path_guard(scope):
+        return StaticFinding(
+            file_path=rel,
+            sink_symbol=f"Path.{attr}",
+            line_number=lineno,
+            cwe="CWE-22",
+            severity="high",
+            title=f"Potential path traversal in Path.{attr}()",
+            summary=(
+                f"Dynamic Path expression in .{attr}() at {rel}:{lineno} without "
+                "is_relative_to()/commonpath() containment check."
+            ),
+        )
+    if attr in ("execute", "executemany") and node.args and _is_dynamic_string_expr(node.args[0]):
+        return StaticFinding(
+            file_path=rel,
+            sink_symbol=f"sql.{attr}",
+            line_number=lineno,
+            cwe="CWE-89",
+            severity="high",
+            title=f"Dynamic SQL query passed to .{attr}()",
+            summary=f"String-formatted or concatenated SQL at {rel}:{lineno}; use parameterized queries.",
+        )
+    return _check_cmd_or_deser(node, owner, attr, rel, lineno)
+
+
 def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
     """Scan Python files under `repo_root` for common high-risk AST patterns."""
+    from jamie.agents.sast_rules import run_registered_rules
+
     findings: list[StaticFinding] = []
     for py_file in sorted(repo_root.rglob("*.py")):
         try:
@@ -199,139 +313,13 @@ def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
 
         for node, scope in _iter_calls_with_scope(tree):
             lineno = getattr(node, "lineno", 1)
-
-            # CWE-94: eval / exec
-            if isinstance(node.func, ast.Name) and node.func.id in ("eval", "exec"):
-                findings.append(
-                    StaticFinding(
-                        file_path=rel,
-                        sink_symbol=node.func.id,
-                        line_number=lineno,
-                        cwe="CWE-94",
-                        severity="critical",
-                        title=f"Dynamic code execution via {node.func.id}()",
-                        summary=f"Call to {node.func.id}() at {rel}:{lineno} allows arbitrary code execution.",
-                    )
-                )
+            hit = _check_name_call(node, scope, rel, lineno)
+            if hit is not None:
+                findings.append(hit)
                 continue
-
-            # CWE-22: open() with dynamic path expression and no containment guard in scope
-            if isinstance(node.func, ast.Name) and node.func.id == "open":
-                if node.args and _is_dynamic_path_expr(node.args[0]) and not _scope_has_path_guard(scope):
-                    findings.append(
-                        StaticFinding(
-                            file_path=rel,
-                            sink_symbol="open",
-                            line_number=lineno,
-                            cwe="CWE-22",
-                            severity="high",
-                            title="Potential path traversal in open()",
-                            summary=(
-                                f"Dynamic path passed to open() at {rel}:{lineno} without "
-                                "is_relative_to()/commonpath() containment check."
-                            ),
-                        )
-                    )
-                continue
-
-            # CWE-22: send_file() with dynamic or unguarded path argument
-            if (isinstance(node.func, ast.Name) and node.func.id == "send_file") or (
-                isinstance(node.func, ast.Attribute) and node.func.attr == "send_file"
-            ):
-                if (
-                    node.args
-                    and (_is_dynamic_path_expr(node.args[0]) or isinstance(node.args[0], ast.Name))
-                    and not _scope_has_path_guard(scope)
-                ):
-                    findings.append(
-                        StaticFinding(
-                            file_path=rel,
-                            sink_symbol="send_file",
-                            line_number=lineno,
-                            cwe="CWE-22",
-                            severity="high",
-                            title="Potential path traversal in send_file()",
-                            summary=(
-                                f"Unguarded path passed to send_file() at {rel}:{lineno}; "
-                                "use send_from_directory() or verify is_relative_to()."
-                            ),
-                        )
-                    )
-                continue
-
-            if not isinstance(node.func, ast.Attribute):
-                continue
-
-            attr = node.func.attr
-            owner = node.func.value.id if isinstance(node.func.value, ast.Name) else ""
-
-            # CWE-22: Path(...).read_text()/write_text()/open() with dynamic path and no guard
-            if attr in _PATH_IO_METHODS and _is_dynamic_path_expr(node.func.value) and not _scope_has_path_guard(scope):
-                findings.append(
-                    StaticFinding(
-                        file_path=rel,
-                        sink_symbol=f"Path.{attr}",
-                        line_number=lineno,
-                        cwe="CWE-22",
-                        severity="high",
-                        title=f"Potential path traversal in Path.{attr}()",
-                        summary=(
-                            f"Dynamic Path expression in .{attr}() at {rel}:{lineno} without "
-                            "is_relative_to()/commonpath() containment check."
-                        ),
-                    )
-                )
-                continue
-
-            # CWE-89: dynamic SQL in .execute() / .executemany()
-            if attr in ("execute", "executemany") and node.args and _is_dynamic_string_expr(node.args[0]):
-                findings.append(
-                    StaticFinding(
-                        file_path=rel,
-                        sink_symbol=f"sql.{attr}",
-                        line_number=lineno,
-                        cwe="CWE-89",
-                        severity="high",
-                        title=f"Dynamic SQL query passed to .{attr}()",
-                        summary=f"String-formatted or concatenated SQL at {rel}:{lineno}; use parameterized queries.",
-                    )
-                )
-
-            # CWE-78: subprocess(..., shell=True) or os.system / os.popen
-            elif (owner == "subprocess" and attr in _SUBPROCESS_FUNCS and _has_shell_true(node)) or (
-                owner == "os" and attr in _OS_CMD_FUNCS
-            ):
-                if owner == "subprocess" and node.args and _all_dynamic_parts_shlex_quoted(node.args[0]):
-                    continue
-                findings.append(
-                    StaticFinding(
-                        file_path=rel,
-                        sink_symbol=f"{owner}.{attr}",
-                        line_number=lineno,
-                        cwe="CWE-78",
-                        severity="high",
-                        title=f"Shell command execution via {owner}.{attr}()",
-                        summary=f"Shell invocation at {rel}:{lineno}; pass argument lists with shell=False.",
-                    )
-                )
-
-            # CWE-502: unsafe yaml.load or pickle.load/loads
-            elif (owner == "yaml" and attr == "load" and not _is_safe_yaml_load(node)) or (
-                owner == "pickle" and attr in ("load", "loads")
-            ):
-                findings.append(
-                    StaticFinding(
-                        file_path=rel,
-                        sink_symbol=f"{owner}.{attr}",
-                        line_number=lineno,
-                        cwe="CWE-502",
-                        severity="high",
-                        title=f"Unsafe deserialization via {owner}.{attr}()",
-                        summary=f"Unsafe loader at {rel}:{lineno}; use yaml.safe_load or JSON.",
-                    )
-                )
-
-        from jamie.agents.sast_rules import run_registered_rules
+            attr_hit = _check_attr_call(node, scope, rel, lineno)
+            if attr_hit is not None:
+                findings.append(attr_hit)
 
         findings.extend(run_registered_rules(rel, tree, StaticFinding))
         for idx, sf in enumerate(findings):
