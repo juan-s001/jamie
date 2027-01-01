@@ -101,7 +101,7 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
                     "tool": {
                         "driver": {
                             "name": "Jamie",
-                            "version": "0.2.0",
+                            "version": "0.2.1",
                             "informationUri": "https://github.com/juan-s001/jamie",
                             "rules": [],
                         }

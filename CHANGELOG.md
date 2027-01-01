@@ -2,6 +2,14 @@
 
 All notable changes to Jamie are documented in this file.
 
+## [0.2.1] — 2027-01-01
+
+- **Relative RoE Windows Everywhere**: Replaced all hardcoded calendar `window_utc` dates across test fixtures and `benchmarks/run_lab_closed_loop.py` with relative `datetime.now(UTC) ± timedelta(...)` windows so tests and lab proofs never rot on calendar boundaries.
+- **Per-Finding Parameterized `--verify-cmd`**: `jamie resume --verify-cmd` now injects `JAMIE_FINDING_ID`, `JAMIE_FINDING_CWE`, `JAMIE_FINDING_FILE`, `JAMIE_FINDING_LINE`, `JAMIE_FINDING_SINK`, and `JAMIE_FINDING_FUNCTION` env vars plus `{finding_id}`, `{cwe}`, `{file}`, `{line}`, `{sink}`, `{function}` placeholders, and rejects vacuous bare no-op commands (`true`, `:`).
+- **Substantive Diff Guard**: Added `git_file_has_substantive_diff()` so comment-only and whitespace-only edits are rejected before `PATCH_CANDIDATE` (and reworded patch summaries so they never imply verification prior to `ReplayOracle`).
+- **Function-Scoped Replay Precision**: Recorded enclosing `function_name` on AST SAST findings and scoped `_finding_still_present_in_repo()` by `(file_path, cwe, sink_symbol, function_name)` so fixing 1 of N same-sink sites in a file closes exactly that 1 finding.
+- **Honest Benchmark Framing**: Relabeled the 20-case in-repo corpus as a deterministic regression suite, elevated the 50-case corpus (`0.9167` precision, `0.8800` recall, `0.0800` FPR, named misses) as the headline metric in `BENCHMARK.md`, and clarified that the checked-in lab diff proves the oracle/gate machinery while autonomous patching is the optional `jamie resume --models` path.
+
 ## [0.2.0] — 2026-12-31
 
 - **Daily DevSecOps CLI & Lab Entrypoint**: Added zero-config `jamie scan [target] [--format text|json|sarif] [--fail-on high] [--sast-backend builtin|purpleguard]` and `jamie run --lab` (running the 4-endpoint allowlist lab with real `git apply` of `lab/patches/remediate_lab.diff` and standalone `pytest` suite `lab/tests/test_lab_security.py` — zero `str.replace()` harness patching).
