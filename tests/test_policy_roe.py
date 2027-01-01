@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -28,13 +28,17 @@ def _build_roe_dict(
     network_mode: str = "docker_internal",
     always_confirm: bool = False,
 ) -> dict:
+    now = datetime.now(UTC)
     doc = {
         "version": "1.0",
         "mission_id": "lab-test-001",
         "authorization": {
             "asset_owner": "Jamie Lab",
             "contact": "sec@example.internal",
-            "window_utc": {"start": "2026-01-01T00:00:00Z", "end": "2027-01-01T00:00:00Z"},
+            "window_utc": {
+                "start": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "end": (now + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
             "legal_basis": "self-owned-lab",
             "signature": {"scheme": "hmac-sha256", "signer": "operator@example.internal", "value": ""},
         },
@@ -57,20 +61,21 @@ def _build_roe_dict(
 
 def test_roe_canonical_hmac_signing_tamper_and_window_checks(tmp_path: Path) -> None:
     key = "unit-test-hmac-key"
+    now = datetime.now(UTC)
     doc = _build_roe_dict(hmac_key=key)
     roe_path = tmp_path / "roe.yaml"
     roe_path.write_text(yaml.safe_dump(doc), encoding="utf-8")
 
     roe = load_roe(roe_path)
-    verify_roe_authorization(roe, hmac_key=key, now_utc=datetime(2026, 6, 1, tzinfo=UTC))
+    verify_roe_authorization(roe, hmac_key=key, now_utc=now)
 
     # Expired window must fail closed
     with pytest.raises(RoEValidationError, match="window is not active"):
-        verify_roe_authorization(roe, hmac_key=key, now_utc=datetime(2028, 1, 1, tzinfo=UTC))
+        verify_roe_authorization(roe, hmac_key=key, now_utc=now + timedelta(days=60))
 
     # Wrong HMAC key / tampered document must fail closed
     with pytest.raises(RoEValidationError, match="signature verification failed"):
-        verify_roe_authorization(roe, hmac_key="wrong-key", now_utc=datetime(2026, 6, 1, tzinfo=UTC))
+        verify_roe_authorization(roe, hmac_key="wrong-key", now_utc=now)
 
 
 def test_metadata_blocking_and_url_scope_checks() -> None:

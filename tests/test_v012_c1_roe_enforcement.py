@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,12 +19,16 @@ def _write_roe(
     path: Path,
     *,
     repos: list[str],
-    end_utc: str = "2026-12-31T23:59:59Z",
+    end_utc: str | None = None,
     sign_key: str | None = None,
 ) -> Path:
+    now = datetime.now(UTC)
     base = load_roe(REPO_ROOT / "configs" / "roe.lab.yaml").model_dump(mode="json")
     base["scope"]["repos"] = repos
-    base["authorization"]["window_utc"]["end"] = end_utc
+    base["authorization"]["window_utc"] = {
+        "start": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "end": end_utc or (now + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
     base["authorization"]["signature"]["value"] = ""
     if sign_key is not None:
         base["authorization"]["signature"]["value"] = sign_roe_hmac(base, sign_key)

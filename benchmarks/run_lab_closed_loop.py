@@ -107,8 +107,18 @@ def _apply_patch_artifact(work_repo: Path) -> Path:
 
 
 def run_single_closed_loop(run_idx: int) -> dict[str, Any]:
+    from datetime import UTC, datetime, timedelta
+
+    from jamie.policy.roe import RoEConfig
+
     t0 = time.perf_counter()
-    roe = load_roe(REPO_ROOT / "configs" / "roe.lab.yaml")
+    roe_raw = load_roe(REPO_ROOT / "configs" / "roe.lab.yaml").model_dump(mode="json")
+    now = datetime.now(UTC)
+    roe_raw["authorization"]["window_utc"] = {
+        "start": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "end": (now + timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    roe = RoEConfig.model_validate(roe_raw)
     canary_mod = _load_py_module(REPO_ROOT / "lab" / "canary" / "server.py", f"lab_canary_r{run_idx}")
     secret = f"lab-closed-loop-secret-{run_idx}-{secrets.token_hex(8)}"
     mission_id = f"lab-closed-loop-run-{run_idx}"

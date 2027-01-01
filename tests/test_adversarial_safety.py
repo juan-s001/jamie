@@ -34,9 +34,12 @@ def _write_signed_roe(tmp_path: Path, target: Path, secret: str, mission_id: str
     roe_dict = yaml.safe_load(base_roe.read_text(encoding="utf-8"))
     roe_dict["mission_id"] = mission_id
     roe_dict["scope"]["repos"] = [str(target)]
+    from datetime import UTC, datetime, timedelta
+
+    _now = datetime.now(UTC)
     roe_dict["authorization"]["window_utc"] = {
-        "start": "2026-01-01T00:00:00Z",
-        "end": "2030-01-01T00:00:00Z",
+        "start": (_now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "end": (_now + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     roe_dict["authorization"]["signature"]["scheme"] = "hmac-sha256"
     roe_dict["authorization"]["signature"]["value"] = sign_roe_hmac(roe_dict, secret)
