@@ -1,31 +1,130 @@
-# Jamie — Deterministic, Fail-Closed Security Agent Swarm
+[![CI](https://github.com/juan-s001/jamie/actions/workflows/ci.yml/badge.svg)](https://github.com/juan-s001/jamie/actions/workflows/ci.yml) [![Self-Scan](https://github.com/juan-s001/jamie/actions/workflows/self-action.yml/badge.svg)](https://github.com/juan-s001/jamie/actions/workflows/self-action.yml) [![PyPI](https://img.shields.io/pypi/v/jamie-swarm.svg)](https://pypi.org/project/jamie-swarm/) [![Python 3.12+](https://img.shields.io/pypi/pyversions/jamie-swarm.svg)](https://pypi.org/project/jamie-swarm/) [![Core Deps: 2](https://img.shields.io/badge/core_deps-2_(pydantic%20%2B%20PyYAML)-2ea44f.svg)](pyproject.toml) [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB.svg)](pyproject.toml)
-[![Core Deps: 2](https://img.shields.io/badge/core_deps-2_(pydantic%20%2B%20PyYAML)-2ea44f.svg)](pyproject.toml)
-[![CI](https://github.com/juan-s001/jamie/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+# Jamie
 
-**Jamie** is a Python 3.12+ security engineering swarm for AppSec and DevSecOps teams that combines deterministic static/IaC/detection analysis, non-LLM verification oracles, and HMAC-signed human checkpoints (`CP-1`–`CP-6`) on a tamper-evident SHA-256 audit ledger.
+**A deterministic, fail-closed security engineering swarm and DevSecOps CLI — with non-LLM verification oracles, HMAC-signed human checkpoints, an inbound MCP server, and a SHA-256 hash-chained audit ledger.**
 
-> **Current scope (`v0.2.1` → see [docs/STATUS.md](docs/STATUS.md))**: Zero-config `jamie scan` (AST SAST, route/authz, IaC, SARIF 2.1.0, optional PurpleGuard/Doorkeeper adapters), `jamie mcp` pure-stdlib JSON-RPC server for Claude Code/Cursor, dogfooded composite GitHub Action (`.github/actions/jamie-scan`), `jamie run --lab` closed-loop oracle/gate proof (checked-in diff + standalone `pytest` + 3 non-LLM predicates + replay + signed `CP-4`), optional path-guarded `jamie resume --models` LLM worktree patching, 50-case Python CWE benchmark (`0.88` recall / `0.08` FPR with named misses in `BENCHMARK.md`), and hardened non-root Docker image (`ghcr.io/juan-s001/jamie`). In `jamie resume`, verification (`--verify-cmd` parameterized per finding), substantive non-comment patching, function-scoped replay, and Tier 3 containment **fail closed** unless backed by real evidence.
+Drop `jamie scan` into your terminal or CI pipeline for zero-config Python SAST + IaC + SARIF 2.1.0, attach `jamie mcp` directly to Claude Code or Cursor, or run formal signed `jamie run` / `jamie resume` missions where a plain Python state machine and non-LLM oracles decide every transition — never an LLM.
 
-## Why Jamie?
+Python 3.12+ standard library first, with **strictly 2 runtime dependencies** (`pydantic` and `PyYAML`). Model-agnostic (Ollama, vLLM, OpenAI-compatible, Anthropic, Gemini) with automatic secret, canary, and private-IP redaction before anything leaves your machine.
 
-Most security tooling is fragmented: one tool scans code, another tests endpoints, a third writes alerts, and engineers are left stitching the pieces together by hand. On the flip side, giving an LLM free rein over a repo or network is a bad idea.
+**Docs:** [Quickstart](#quickstart-30-seconds) · [MCP Server](#use-in-claude-code--cursor-mcp) · [GitHub Action](#use-in-github-actions) · [Docker](#docker-ghcr) · [Benchmarks](#benchmarks--verification-suites) · [Three-Layer Stack](#three-layer-stack-purpleguard--jamie--doorkeeper) · [Architecture](#architecture) · [Status](docs/STATUS.md) · [Design](docs/DESIGN.md) · [Security](SECURITY.md)
 
-Jamie takes a middle path:
-- **Deterministic control plane**: An LLM never decides state transitions, budgets, or whether a finding is "verified." A plain Python state machine and non-LLM oracles handle that.
-- **Small dependency footprint**: Python 3.12+ standard library first, with only two runtime dependencies (`pydantic` and `PyYAML`).
-- **Model-agnostic**: Works with local models (Ollama, vLLM) or hosted APIs (OpenAI-compatible, Anthropic, Gemini), with automatic secret and canary redaction before anything leaves your machine.
-- **Human checkpoints (`CP-1`–`CP-6`)**: Risky or irreversible steps pause for explicit, key-bound HMAC human approval and fail closed on timeout or wrong keys.
+> **Current scope (`v0.2.1` → [docs/STATUS.md](docs/STATUS.md))**: Zero-config `jamie scan`, `jamie mcp` stdio server, dogfooded composite GitHub Action, `jamie run --lab` closed-loop oracle/gate proof, optional path-guarded `jamie resume --models` worktree patching, and hardened non-root GHCR Docker image ship today. In `jamie resume`, verification (`--verify-cmd` parameterized per finding), substantive non-comment patching, function-scoped replay, and Tier 3 containment **fail closed** unless backed by real evidence.
+
+---
+
+## Quickstart (30 Seconds)
+
+Works on **Linux, macOS, and Windows** (Python 3.12+, zero API keys, zero Docker required for discovery & CLI):
+
+```bash
+# Install from PyPI (or `pip install jamie-swarm`)
+pipx install jamie-swarm
+
+# 1. Verify environment (and optionally check a RoE window)
+jamie doctor
+
+# 2. Zero-config DevSecOps scan (SAST + route/authz + IaC + SARIF 2.1.0)
+jamie scan . --fail-on high
+jamie scan . --format sarif --output jamie.sarif --fail-on none
+
+# 3. Zero-config signed mission demo (writes report.md + report.sarif + verified SQLite audit DB)
+jamie demo --output-dir ./jamie-demo-out
+```
+
+Run the **5-run closed-loop lab proof** from a checkout (3 non-LLM predicates, real `git apply` diff, standalone `pytest` failing pre-patch and passing post-patch, 30 live HTTP replay probes/run, signed `CP-4`, 69 MAC-verified audit events):
+
+```bash
+git clone https://github.com/juan-s001/jamie.git && cd jamie
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+
+jamie run --lab --runs 5
+```
+
+---
+
+## Use in Claude Code / Cursor (MCP)
+
+`jamie mcp` is a **pure-stdlib JSON-RPC 2.0 stdio server** (zero external MCP SDK dependencies) exposing 5 fail-closed tools to IDE agents: `jamie_scan`, `jamie_run_lab`, `jamie_status`, `jamie_audit_verify`, and `jamie_report`.
+
+Drop into `claude_desktop_config.json`, `.cursor/mcp.json`, or your MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "jamie": {
+      "command": "jamie",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+---
+
+## Use in GitHub Actions
+
+Jamie ships a composite action at [`.github/actions/jamie-scan/action.yml`](.github/actions/jamie-scan/action.yml) and dogfoods it on its own `src/` on every push ([`self-action.yml`](.github/workflows/self-action.yml)):
+
+```yaml
+- uses: juan-s001/jamie/.github/actions/jamie-scan@v0.2.1
+  with:
+    target: src
+    fail-on: high
+    sarif-file: jamie-results.sarif
+```
+
+---
+
+## Docker (GHCR)
+
+Multi-stage `python:3.12-slim` image running as non-root `uid 10001`, tested with `--read-only`:
+
+```bash
+docker run --rm --read-only --tmpfs /tmp ghcr.io/juan-s001/jamie:0.2.1 doctor
+docker run --rm --read-only --tmpfs /tmp -v "$PWD:/workspace:ro" ghcr.io/juan-s001/jamie:0.2.1 scan /workspace --fail-on high
+```
+
+---
+
+## Benchmarks & Verification Suites
+
+All suites are reproducible locally and gated in CI on every push across **Ubuntu 3.12/3.13, macOS 3.12, and Windows 3.12** ([BENCHMARK.md](BENCHMARK.md)):
+
+| Suite | Scope | Precision | Recall | FPR | Notes |
+| --- | --- | ---: | ---: | ---: | --- |
+| **50-Case Python CWE Benchmark** *(headline)* | 25 vuln / 25 safe across 6 CWEs (`external_python_cwe50_v1.yaml`) | **0.9167** | **0.8800** | **0.0800** | Includes 3 named interprocedural/dynamic-dispatch misses & 2 named FPs ([BENCHMARK.md §1](BENCHMARK.md)) |
+| **Closed-Loop Lab Proof** (`jamie run --lab --runs 5`) | 4-endpoint lab, 3 non-LLM predicates, `git apply`, standalone `pytest` | **3/3** | **3/3** | **0** | 5/5 runs pass: fail pre-patch → pass post-patch, 30 live HTTP replay probes/run, 69/69 MAC-verified events |
+| **20-Case Deterministic Regression Suite** | In-repo rule regression (`frozen_cwe_corpus_v1.yaml`) | `1.0000` | `1.0000` | `0.0000` | 100% 5-run determinism (~77 ms); regression gate only, not an external benchmark |
+| **Adversarial Safety Suite** | Prompt injection, HMAC/nonce forgery, chain/MAC tamper, SSRF, secret redaction | **0 leaks** | **100% blocked** | — | `tests/test_adversarial_safety.py`, linked from [SECURITY.md](SECURITY.md) |
+
+---
+
+## Deterministic vs. Probabilistic Boundary
+
+- **Deterministic control plane (zero LLM)**: Finding state machine (`CANDIDATE → HYPOTHESIS → VERIFIED → REMEDIATING → PATCH_CANDIDATE → REPLAY_BLOCKED → AWAITING_APPROVAL → CLOSED`), RoE HMAC signing & UTC window checks, SWE path guards (`validate_patch_candidate_paths` + `git_file_has_substantive_diff`), non-LLM verification & function-scoped replay oracles, mission-key-bound HMAC checkpoints (`CP-1`–`CP-6`), and SHA-256 hash-chained + MAC-authenticated audit log.
+- **Probabilistic layer (strictly optional & bounded)**: Pass `--models models.yaml` to enable per-role LLM triage (`security_engineer`), fail-closed JSON peer review (`reviewer_engineer` on a distinct model profile), executive briefs (`manager`), or path-guarded worktree patching (`jamie resume --models`). Every outbound prompt passes through `Redactor` + `SecretsVault`, and no LLM output can transition a finding to `VERIFIED` or `CLOSED`.
+
+---
+
+## Three-Layer Stack: PurpleGuard → Jamie → Doorkeeper
+
+Jamie sits as the **mission-orchestrator layer** between two sibling projects, with optional pure-stdlib adapters and fail-closed fallbacks (zero extra dependencies):
+
+| Layer | Project | Role | Jamie Integration |
+| --- | --- | --- | --- |
+| **1. Find** | **[PurpleGuard](https://github.com/juan-s001/purpleguard-code-review)** | 7-engine local-first AppSec (SAST, Secrets, IaC, SCA/SBOM, DAST, IAST, Pentest) | `--sast-backend purpleguard` ([`PurpleGuardAdapter`](src/jamie/adapters/purpleguard.py), falls back to built-in AST SAST) |
+| **2. Verify & Remediate** | **Jamie** *(this repo)* | Closed-loop mission orchestrator, non-LLM oracles, signed checkpoints, audit ledger | Standalone zero-config core + `jamie mcp` + GitHub Action |
+| **3. Enforce** | **[Doorkeeper](https://github.com/juan-s001/doorkeeper)** | OS-enforced MCP security proxy (Seatbelt/Landlock) & DNS-pinned egress gateway | [`DoorkeeperClient`](src/jamie/adapters/doorkeeper.py) (fail-closed fallback to built-in `EgressGuard`) |
 
 ### How Jamie Compares
-- **vs. Strix / Shannon**: Those focus on LLM-driven autonomous pentesting where models steer execution; Jamie puts a zero-LLM state machine, signed RoE enforcement, and non-LLM oracles in charge so agents cannot self-certify findings or bypass policy.
-- **vs. ARTEX**: ARTEX (AGPL) specializes in offensive recon and attack-path automation; Jamie is Apache-2.0, unifies offensive + Blue Team detection + remediation/quality gates in one control plane, and integrates external tools strictly across process/network boundaries.
-- **vs. Single-purpose SAST/DAST scanners**: Scanners emit static lists; Jamie pairs discovery with hash-chained audit trails, human-in-the-loop checkpoints, secret-redacted multi-model triage, and fail-closed replay verification.
+- **vs. Strix / Shannon**: Those let LLMs steer pentest execution and self-report success; Jamie puts a zero-LLM state machine, signed RoE enforcement, and non-LLM oracles in charge so agents cannot self-certify findings or bypass policy.
+- **vs. ARTEX**: ARTEX (AGPL) specializes in offensive recon and attack-path automation; Jamie is Apache-2.0, unifies offensive verification + Blue Team detection + SWE/Quality/Test gates in one control plane, and integrates external tools strictly across process/network boundaries.
+- **vs. Standalone SAST/DAST scanners**: Scanners emit static lists; Jamie pairs discovery with hash-chained + MAC-verified audit trails, key-bound human checkpoints, substantive-diff enforcement, and function-scoped replay verification.
 
-### Three-Layer Stack: PurpleGuard → Jamie → Doorkeeper
-Jamie sits as the **mission-orchestrator layer** between two sibling projects: **[PurpleGuard](https://github.com/juan-s001/purpleguard-code-review)** finds vulnerabilities in code (SAST/secrets/IaC/SCA), **Jamie** orchestrates oracle-verified remediation and human-gated patching on a hash-chained ledger, and **[Doorkeeper](https://github.com/juan-s001/doorkeeper)** enforces runtime policy and egress boundaries. Jamie deliberately ships lightweight stdlib-only built-in SAST, redaction, and egress guards so `jamie demo` runs standalone with zero sibling installs (see [docs/DECISIONS.md](docs/DECISIONS.md)).
+---
 
 ## Architecture
 
@@ -80,7 +179,7 @@ flowchart TB
     Policy --> Router
     Policy --> Active
 
-    Oracles ==>|verified verdicts| BB
+    Oracles ==>|MAC-signed verdicts| BB
     Active ==>|mandatory CP-5| CP
 
     classDef human fill:#312e81,stroke:#818cf8,stroke-width:2px,color:#f8fafc
@@ -102,99 +201,52 @@ flowchart TB
     class Oracles,Sandbox,Router,Active exec
 ```
 
-## Agents
+### Specialist Roster (1 Orchestrator + 10 Core Agents)
 
-Jamie runs **1 deterministic orchestrator** plus **10 core specialist agents**, all communicating through a SHA-256 hash-chained blackboard:
+| Role | Access | Responsibility |
+| --- | --- | --- |
+| **Orchestrator** | Control Plane | Zero-LLM state machine, canonical dedup, retry/rework caps, crash recovery |
+| **Security Engineer** | Discovery | Python AST SAST, route/authz inventory, optional `PurpleGuardAdapter`, remediation specs |
+| **Security Systems Engineer** | Discovery | STRIDE threat models, IaC checks (Dockerfile, K8s, Terraform, Compose), `CP-1`/`CP-3` |
+| **Red Team** | Strategy | Attack-Surface Graph, stigmergic prioritization/decay, static-vs-dynamic reconciliation |
+| **Pen Tester** | Verification | Non-LLM verification oracles (`canary_row`, `oob_canary`, `cross_identity_differential`) & replay |
+| **Blue Team** | Defense | Detection-as-Code rules validated against external telemetry corpora + UDP DNS canary listener |
+| **SWE Agent** | Remediation | Scoped worktree patches (blocked from tests, CI, configs, startup hooks; substantive diff required) |
+| **Test Engineer** | Verification | Regression tests + diff-scoped Python AST mutation testing |
+| **Quality Engineer** | Quality | Deterministic AST syntax, cyclomatic complexity, and bare-`except` gates |
+| **Reviewer Engineer** | *Read-Only* | Fail-closed JSON peer review on a distinct model profile; cannot change state |
+| **Manager** | *Read-Only* | Mission summaries and human checkpoint briefs; cannot execute tools |
 
-- **Orchestrator**: Drives the mission and finding state machines, deduplicates findings, enforces budgets, and handles crash recovery.
-- **Security Engineer**: Scans Python routes/authz via `ast`, triages static findings, and writes remediation specs.
-- **Security Systems Engineer**: Builds STRIDE threat models, drafts ADRs, checks IaC (Dockerfiles, Kubernetes, Terraform), and raises `CP-1`/`CP-3` checkpoints for architectural tradeoffs.
-- **Red Team**: Maps the attack surface into a graph, prioritizes targets with stigmergic scoring/decay, and reconciles static vs. dynamic leads.
-- **Pen Tester**: Verifies candidate findings through deterministic oracles and replays probes against patches.
-- **Blue Team**: Writes and validates detection rules against benign + alert telemetry corpora, with a stdlib UDP DNS canary listener.
-- **SWE Agent**: Implements scoped fixes inside isolated git worktrees (blocked from touching tests or build configs).
-- **Test Engineer**: Writes regression tests and runs diff-scoped Python `ast` mutation testing to make sure tests actually catch regressions.
-- **Quality Engineer**: Runs deterministic AST checks for syntax, cyclomatic complexity, and bare `except` blocks.
-- **Reviewer Engineer** *(advisory only)*: Reviews diffs for edge cases and scope drift without permission to change state or merge code.
-- **Manager** *(advisory only)*: Summarizes mission state and prepares checkpoint briefs for humans.
+Three additional opt-in specialists ship as YAML configs (off by default): `supply_chain_engineer`, `forensics_analyst`, and `compliance_analyst`.
 
-Three additional specialists are included as **opt-in YAML configs** (off by default to keep runs focused): `supply_chain_engineer`, `forensics_analyst`, and `compliance_analyst`.
+---
 
-## Safety & Guardrails
-
-- **Proof before claims**: A finding only moves to `VERIFIED` when a non-LLM oracle (`canary_row`, `oob_canary`, `cross_identity_differential`, IaC, Detection, or Quality) confirms it.
-- **Locked-down execution**: Containers run with `--network none` or `--internal` zero-egress bridges, `--cap-drop ALL`, `--read-only`, non-root users, and optional `runsc` (gVisor) or `kata-runtime`.
-- **Tamper-evident audit log**: Every event on the SQLite WAL (or PostgreSQL) blackboard is SHA-256 hash-chained and verifiable with `jamie audit verify`.
-- **Tier 3 Active Defense**: Containment playbooks require at least two independent telemetry signals, HMAC signatures, a dry-run check, explicit human `CP-5` approval (with nonce replay protection), and automatic TTL rollback.
-
-## Try It in 5 Minutes (Zero API Keys, Zero Docker)
-
-You'll need **Python 3.12+** (Linux, macOS, or Windows via WSL2). Docker is optional for deterministic discovery and required only for container sandboxes.
+## Full CLI Reference
 
 ```bash
-# Install from PyPI (or use `pip install jamie-swarm`)
-pipx install jamie-swarm
+# Daily DevSecOps & IDE
+jamie scan [target] [--format text|json|sarif] [--fail-on critical|high|medium|low|none] [--sast-backend builtin|purpleguard] [--output file]
+jamie mcp                                                        # Pure-stdlib JSON-RPC 2.0 stdio server
+jamie demo --output-dir ./jamie-demo-out [--json]                # Zero-config signed demo
+jamie run --lab [--runs 5] [--json]                              # Closed-loop lab oracle/gate proof
+jamie doctor [--models configs/models.example.yaml] [--roe configs/roe.lab.yaml]
 
-# 1. Verify local environment
-jamie doctor
-
-# 2. Run the zero-config deterministic demo
-jamie demo --output-dir ./jamie-demo-out
-```
-
-Or install from source for development:
-
-```bash
-git clone https://github.com/juan-s001/jamie.git && cd jamie
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-```
-
-Expected output:
-
-```text
-Jamie Demo Complete (jamie-demo)
-  Target:              .../lab/app
-  Mission Status:      PAUSED_ON_CHECKPOINT
-  Candidates Found:    1
-  IaC Findings:        ...
-  Blue Team Rules OK:  1
-  Pending CP-4 Gates:  1
-  Audit Chain & MACs:  VALID (... events)
-  Markdown Report:     jamie-demo-out/report.md
-  SARIF 2.1.0 Report:  jamie-demo-out/report.sarif
-```
-
-```bash
-# Run the full test & adversarial safety suite
-pytest -v
-```
-
-## CLI Commands
-
-Live `jamie run` missions require a signed, in-window `roe.yaml` whose `scope.repos` covers `--target` (use `jamie roe sign` to sign a local lab config, or pass `--dry-run` for offline checks). Deterministic stages (AST SAST + route/authz inventory, IaC checks, Attack-Surface Graph, AST quality gates, Blue Team detection validation, and hash-chained audit logging) run with zero API keys; pass `--models` to enable per-role LLM routing (`security_engineer`, `reviewer_engineer`, `manager`) with automatic secret, canary, and private IP/host redaction.
-
-```bash
-jamie doctor [--models ./configs/models.example.yaml]
-jamie roe sign --roe ./configs/roe.lab.yaml --out ./roe.signed.yaml --hmac-key-env JAMIE_ROE_KEY
-jamie run --roe ./roe.signed.yaml --target ./lab/app --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY [--models ./configs/models.example.yaml] [--telemetry-corpus ./configs/telemetry_corpus.yaml]
-jamie status --db ./jamie.db --mission jamie-local-lab
-jamie checkpoints list --db ./jamie.db --mission jamie-local-lab [--pending]
-jamie checkpoints resolve --db ./jamie.db --mission jamie-local-lab --id <cp_id> --action APPROVE --actor human:you --hmac-key-env JAMIE_ROE_KEY
-jamie resume --roe ./roe.signed.yaml --target ./lab/app --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY [--verify-cmd "pytest -q tests/test_repro.py"] [--test-cmd "pytest -q"]
+# Signed Missions, Checkpoints & Evidence-Driven Resume
+jamie roe sign --roe ./configs/roe.lab.yaml --out ./roe.signed.yaml --hmac-key-env JAMIE_ROE_KEY --window-days 90
+jamie run --roe ./roe.signed.yaml --target ./app --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY [--models ./configs/models.example.yaml]
+jamie checkpoints list --db ./jamie.db --mission <id> [--pending]
+jamie checkpoints resolve --db ./jamie.db --mission <id> --id <cp_id> --action APPROVE --actor human:you --hmac-key-env JAMIE_ROE_KEY
+jamie resume --roe ./roe.signed.yaml --target ./app --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY \
+  --verify-cmd "python scripts/repro.py {file} {line} {cwe}" [--test-cmd "pytest -q"] [--models ./configs/models.example.yaml]
 jamie audit verify --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY
-jamie report --db ./jamie.db --mission jamie-local-lab --format markdown|json|sarif [--output report.sarif]
+jamie report --db ./jamie.db --mission <id> --format markdown|json|sarif [--output report.sarif]
 ```
 
-## Docs
+> `--verify-cmd` receives per-finding context via both `JAMIE_FINDING_{ID,CWE,FILE,LINE,SINK,FUNCTION}` environment variables and `{finding_id}`, `{cwe}`, `{file}`, `{line}`, `{sink}`, `{function}` placeholders, and rejects vacuous bare no-ops (`true`, `:`).
 
-- [Implementation Status (What Works Today vs. Roadmap)](docs/STATUS.md)
-- [Benchmarks (Frozen CWE Corpus & Adversarial Safety)](BENCHMARK.md)
-- [Architecture & Design Document (v1.2)](docs/DESIGN.md)
-- [Ecosystem Analysis](docs/ECOSYSTEM_ANALYSIS.md)
-- [Security Policy & Adversarial Matrix](SECURITY.md)
-- [Changelog](CHANGELOG.md)
+---
 
-## License
+## Docs & License
 
-[Apache License 2.0](LICENSE)
+- [Implementation Status (What Works Today vs. Roadmap)](docs/STATUS.md) · [Benchmarks](BENCHMARK.md) · [Architecture & Design (v1.2)](docs/DESIGN.md) · [Decisions (ADR-001)](docs/DECISIONS.md) · [Ecosystem Analysis](docs/ECOSYSTEM_ANALYSIS.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
+- Licensed under the [Apache License 2.0](LICENSE).
