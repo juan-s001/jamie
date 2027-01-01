@@ -2,6 +2,21 @@
 
 All notable changes to Jamie are documented in this file.
 
+## [0.3.0] — 2027-01-01
+
+### Phase A — A-Grade Spine Hardening
+- **Modular Stage Decomposition & Permanent `CC < 20` Gate**: Decomposed `runner.py` (`resume_mission` CC 73 → `src/jamie/runtime/stages/`) and refactored complexity hotspots across `ast_sast.py`, `state_machine.py`, `blackboard.py`, `purpleguard.py`, and `mcp/server.py` down to **0 functions with CC ≥ 20** (enforced by `tests/test_v030_code_quality_gate.py`).
+- **Cryptographic Per-Finding Verifier Attestation**: Added `JAMIE_VERIFY_NONCE` challenge-response attestation (`JAMIE_VERIFIED:<finding_id>:<nonce>`) and SHA-256 verifier script provenance inside MAC-signed `ORACLE_PASSED` events.
+- **Cross-Function Sink-Move Replay Guard & Honest `verification_level`**: Moving a vulnerable sink into a newly added helper function now fails replay; verdicts explicitly separate `oracle_verified`, `command_attested`, and `architectural_risk`.
+- **CI Quality Gates**: Added dev-only `mypy` (0 errors across 71 files), `pytest-cov` (`--cov-fail-under=70`, ~88% measured), and `pip-audit` while keeping core runtime deps strictly at **2** (`pydantic`, `PyYAML`).
+
+### Phase B — Proactive White-Box AI-vs-AI Swarm (5 Pillars)
+- **Multi-Language White-Box Security Context Graph** (`src/jamie/graph/context_graph.py`): Python (full AST), JS/TS, Go, Java, Rust, C/C++, and IaC amplifiers with bounded multi-file slice extraction.
+- **Pluggable YAML Attack-Chain Playbooks & Invariants** (`configs/chains/*.yaml`, `src/jamie/proactive/chains.py`): 5 built-in playbooks + user-extensible `--chains-dir` + architectural invariant assertions (`jamie chains list|validate`).
+- **Multi-Model Red-vs-Skeptic Arena** (`src/jamie/proactive/arena.py`): Plug-and-play model profiles (Nemotron, Claude, Gemini, GPT, Qwen, Ollama) with deterministic `file:line` hop validation before Skeptic falsification and honest `architectural_risk` tagging.
+- **Proactive CVE Reachability** (`src/jamie/proactive/cve.py`): Multi-ecosystem manifest parser (`requirements*.txt`, `pyproject.toml`, `package.json`, `go.mod`, `Cargo.toml`), offline-first `--osv-dir` + opt-in `--osv-online` (`HTTPSConnection("api.osv.dev")`), classifying `REACHABLE` / `IMPORTED` / `LOCKFILE_ONLY`.
+- **Hunt & Incremental Watch Mode** (`jamie hunt`, `jamie watch --state-db`, `.github/workflows/proactive-watch.example.yml`): SQLite fingerprint delta tracking and hard `$` budget caps.
+
 ## [0.2.1] — 2027-01-01
 
 - **Relative RoE Windows Everywhere**: Replaced all hardcoded calendar `window_utc` dates across test fixtures and `benchmarks/run_lab_closed_loop.py` with relative `datetime.now(UTC) ± timedelta(...)` windows so tests and lab proofs never rot on calendar boundaries.

@@ -10,7 +10,7 @@ Python 3.12+ standard library first, with **strictly 2 runtime dependencies** (`
 
 **Docs:** [Quickstart](#quickstart-30-seconds) · [MCP Server](#use-in-claude-code--cursor-mcp) · [GitHub Action](#use-in-github-actions) · [Docker](#docker-ghcr) · [Benchmarks](#benchmarks--verification-suites) · [Three-Layer Stack](#three-layer-stack-purpleguard--jamie--doorkeeper) · [Architecture](#architecture) · [Status](docs/STATUS.md) · [Design](docs/DESIGN.md) · [Security](SECURITY.md)
 
-> **Current scope (`v0.2.1` → [docs/STATUS.md](docs/STATUS.md))**: Zero-config `jamie scan`, `jamie mcp` stdio server, dogfooded composite GitHub Action, `jamie run --lab` closed-loop oracle/gate proof, optional path-guarded `jamie resume --models` worktree patching, and hardened non-root GHCR Docker image ship today. In `jamie resume`, verification (`--verify-cmd` parameterized per finding), substantive non-comment patching, function-scoped replay, and Tier 3 containment **fail closed** unless backed by real evidence.
+> **Current scope (`v0.3.0` → [docs/STATUS.md](docs/STATUS.md))**: Proactive white-box hunting (`jamie hunt`, `jamie watch`, `jamie chains` with multi-language Context Graph, 5 pluggable YAML chain playbooks, Red-vs-Skeptic multi-model arena, and offline-first CVE reachability), zero-config `jamie scan`, `jamie mcp` stdio server, dogfooded composite GitHub Action, `jamie run --lab` closed-loop oracle/gate proof, optional path-guarded `jamie resume --models` worktree patching, and hardened non-root GHCR Docker image. Verdicts explicitly separate `oracle_verified`, `command_attested` (with `JAMIE_VERIFY_NONCE` + script SHA-256), and `architectural_risk`.
 
 ---
 

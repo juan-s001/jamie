@@ -365,6 +365,73 @@ def _cmd_mcp(_args: argparse.Namespace) -> int:
     return run_stdio_server()
 
 
+def _cmd_chains(args: argparse.Namespace) -> int:
+    from jamie.proactive.chains import load_chain_playbooks
+
+    extra = [Path(d) for d in (args.chains_dir or [])]
+    playbooks = load_chain_playbooks(extra_dirs=extra or None)
+    payload = [
+        {"id": pb.id, "title": pb.title, "severity": pb.severity, "cwes": pb.cwes}
+        for pb in playbooks
+    ]
+    print(json.dumps({"valid": True, "count": len(playbooks), "playbooks": payload}, indent=2))
+    return 0
+
+
+def _cmd_hunt(args: argparse.Namespace) -> int:
+    from jamie.proactive.hunt import run_proactive_hunt
+
+    extra = [Path(d) for d in (args.chains_dir or [])]
+    report = run_proactive_hunt(
+        Path(args.target),
+        extra_chains_dirs=extra or None,
+        invariants_path=Path(args.invariants) if args.invariants else None,
+        osv_dir=Path(args.osv_dir) if args.osv_dir else None,
+        osv_online=bool(args.osv_online),
+        models_path=Path(args.models) if args.models else None,
+        red_profile=args.red_profile,
+        skeptic_profile=args.skeptic_profile,
+        max_budget_usd=float(args.max_budget_usd),
+    )
+    if args.json_output:
+        print(json.dumps(report.model_dump(mode="json"), indent=2))
+    else:
+        print(f"Jamie Proactive Hunt ({report.target})")
+        print(f"  Languages:           {', '.join(report.languages_detected) or 'none'}")
+        print(f"  Graph Summary:       {report.graph_summary}")
+        print(f"  Chain Playbooks:     {report.playbooks_loaded} loaded, {len(report.chain_matches)} matched")
+        print(f"  Invariant Violations:{len(report.invariant_violations)}")
+        print(f"  CVE Findings:        {len(report.cve_findings)}")
+        print(f"  Arena Verdicts:      {len(report.arena_verdicts)} (cost: ${report.total_llm_cost_usd:.4f})")
+    return 0
+
+
+def _cmd_watch(args: argparse.Namespace) -> int:
+    from jamie.proactive.hunt import run_watch_cycle
+
+    extra = [Path(d) for d in (args.chains_dir or [])]
+    report = run_watch_cycle(
+        Path(args.target),
+        state_db=Path(args.state_db),
+        extra_chains_dirs=extra or None,
+        invariants_path=Path(args.invariants) if args.invariants else None,
+        osv_dir=Path(args.osv_dir) if args.osv_dir else None,
+        osv_online=bool(args.osv_online),
+        models_path=Path(args.models) if args.models else None,
+        red_profile=args.red_profile,
+        skeptic_profile=args.skeptic_profile,
+        max_budget_usd=float(args.max_budget_usd),
+    )
+    if args.json_output:
+        print(json.dumps(report.model_dump(mode="json"), indent=2))
+    else:
+        print(f"Jamie Watch Cycle ({report.target})")
+        print(f"  New Findings Drift:  {len(report.new_fingerprints)}")
+        print(f"  Chain Matches:       {len(report.chain_matches)}")
+        print(f"  CVE Findings:        {len(report.cve_findings)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="jamie", description="Jamie Active Defense & Hardening Swarm CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -480,6 +547,39 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_mcp = sub.add_parser("mcp", help="Run the pure-stdlib JSON-RPC 2.0 MCP stdio server for Claude Code / Cursor")
     p_mcp.set_defaults(func=_cmd_mcp)
+
+    p_chains = sub.add_parser("chains", help="List or validate pluggable YAML attack-chain playbooks")
+    p_chains.add_argument("action", choices=["list", "validate"])
+    p_chains.add_argument("--chains-dir", action="append", default=[], help="Additional user chain playbook directory")
+    p_chains.set_defaults(func=_cmd_chains)
+
+    p_hunt = sub.add_parser("hunt", help="Proactive white-box hunt: Context Graph + chains + invariants + CVE reachability + Red-vs-Skeptic arena")
+    p_hunt.add_argument("target", nargs="?", default=".", help="Target repository path (default: .)")
+    p_hunt.add_argument("--chains-dir", action="append", default=[], help="Additional user chain playbook directory")
+    p_hunt.add_argument("--invariants", type=str, default=None, help="Optional architectural invariants YAML file")
+    p_hunt.add_argument("--osv-dir", type=str, default=None, help="Offline directory of OSV JSON advisories")
+    p_hunt.add_argument("--osv-online", action="store_true", help="Explicit opt-in HTTPS query to api.osv.dev")
+    p_hunt.add_argument("--models", type=str, default=None, help="Optional models.yaml to enable Red-vs-Skeptic AI arena")
+    p_hunt.add_argument("--red-profile", type=str, default="deep_reasoning", help="Model profile for Red-Team hypothesis")
+    p_hunt.add_argument("--skeptic-profile", type=str, default="reviewer_fast", help="Model profile for Skeptic falsification")
+    p_hunt.add_argument("--max-budget-usd", type=float, default=2.0, help="Hard USD budget cap for arena calls")
+    p_hunt.add_argument("--json", dest="json_output", action="store_true", help="Print JSON report")
+    p_hunt.set_defaults(func=_cmd_hunt)
+
+    p_watch = sub.add_parser("watch", help="Incremental proactive watch cycle persisting seen finding fingerprints in SQLite")
+    p_watch.add_argument("target", nargs="?", default=".", help="Target repository path (default: .)")
+    p_watch.add_argument("--state-db", required=True, type=str, help="SQLite DB storing seen finding fingerprints")
+    p_watch.add_argument("--once", action="store_true", help="Run a single watch cycle and exit")
+    p_watch.add_argument("--chains-dir", action="append", default=[], help="Additional user chain playbook directory")
+    p_watch.add_argument("--invariants", type=str, default=None, help="Optional architectural invariants YAML file")
+    p_watch.add_argument("--osv-dir", type=str, default=None, help="Offline directory of OSV JSON advisories")
+    p_watch.add_argument("--osv-online", action="store_true", help="Explicit opt-in HTTPS query to api.osv.dev")
+    p_watch.add_argument("--models", type=str, default=None, help="Optional models.yaml to enable Red-vs-Skeptic AI arena")
+    p_watch.add_argument("--red-profile", type=str, default="deep_reasoning")
+    p_watch.add_argument("--skeptic-profile", type=str, default="reviewer_fast")
+    p_watch.add_argument("--max-budget-usd", type=float, default=2.0)
+    p_watch.add_argument("--json", dest="json_output", action="store_true", help="Print JSON report")
+    p_watch.set_defaults(func=_cmd_watch)
 
     return parser
 

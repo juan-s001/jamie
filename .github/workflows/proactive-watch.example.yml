@@ -1,0 +1,36 @@
+# Optional scheduled proactive white-box hunt template.
+# Copy to .github/workflows/proactive-watch.yml to enable nightly sweeps.
+name: Jamie Proactive White-Box Watch (Template)
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout SHA-256 repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth 1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install jamie-swarm
+        run: python -m pip install --upgrade pip jamie-swarm
+
+      - name: Run incremental white-box hunt
+        run: jamie watch . --state-db .jamie-watch.sqlite --once --json

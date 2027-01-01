@@ -17,6 +17,11 @@ This table tracks what runs deterministically out of the box today versus what r
 | `jamie resume` Post-CP-4 Verification / Patch / Replay | **Fail-Closed (Evidence-Driven)** | Requires real `--verify-cmd`, actual `git diff` (or path-guarded `--models` LLM worktree patcher), and real AST/test re-scan; never fabricates green trails |
 | GitHub Action (Composite Scan + SARIF) | **Implemented** | `.github/actions/jamie-scan/action.yml`, dogfooded on `src/` on every push via `.github/workflows/self-action.yml` |
 | Inbound MCP Server (`jamie mcp`) | **Implemented** | Pure-stdlib JSON-RPC 2.0 over stdio for Claude Code / Cursor (0 new deps; exposes `jamie_scan`, `jamie_run_lab`, `jamie_status`, `jamie_audit_verify`, `jamie_report`) |
+| Proactive White-Box Context Graph (`src/jamie/graph/context_graph.py`) | **Implemented** | Multi-language (Python AST, JS/TS, Go, Java, Rust, C/C++) + IaC amplifiers + bounded slice extractor |
+| Pluggable Attack-Chain Playbooks & Invariants (`jamie chains`) | **Implemented** | 5 built-in YAML playbooks (`configs/chains/`) + user `--chains-dir` + architectural invariant assertions |
+| Multi-Model Red-vs-Skeptic Arena (`jamie hunt --models`) | **Implemented** | Plug-and-play `red_profile` vs `skeptic_profile` with deterministic `file:line` hop validation; tags output `architectural_risk` |
+| Proactive CVE Reachability (`--osv-dir` / `--osv-online`) | **Implemented** | Multi-ecosystem (`requirements`, `pyproject`, `package.json`, `go.mod`, `Cargo.toml`); classifies `REACHABLE` / `IMPORTED` / `LOCKFILE_ONLY` |
+| Incremental Watch Mode (`jamie watch --state-db`) | **Implemented** | SQLite fingerprint delta tracking + scheduled GitHub Actions template (`.github/workflows/proactive-watch.example.yml`) |
 | Tier 3 Active Defense Controller | **DRY_RUN Default** | Requires >=2 telemetry signals, signed playbook, CP-5 hash binding, TTL rollback; `DRY_RUN` unless executor supplied |
-| Autonomous LLM Exploit Generation (Live Container Targets) | **Roadmap** | Optional `--models` SWE worktree patching is implemented; live autonomous exploit synthesis against external containers (Juice Shop/DVWA) remains roadmap |
+| Live Container Autonomous Exploit Synthesis | **Roadmap** | Optional `--models` SWE worktree patching & Red-vs-Skeptic arena are implemented; live autonomous exploit synthesis against external containers (Juice Shop/DVWA) remains roadmap |
 | Live Enterprise Adapters (SIEM/EDR/Jira/Slack) | **Roadmap (Phase 3+)** | Interface stubs exist; deferred until core loop is proven |
