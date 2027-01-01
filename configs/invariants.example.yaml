@@ -1,0 +1,11 @@
+version: "1.0"
+invariants:
+  - id: inv-admin-auth-required
+    description: All /api/admin routes must enforce an explicit auth guard.
+    kind: require_auth_on_route
+    pattern: "^/api/admin"
+
+  - id: inv-no-docker-root
+    description: Service containers must not run as root.
+    kind: forbid_iac_rule
+    pattern: "IAC-DOCKER-ROOT|ROOT_USER"

@@ -1,0 +1,13 @@
+id: chain-ai-confused-deputy
+title: Untrusted Input / MCP Tool Argument Flowing to Sensitive Sink
+severity: high
+cwes: ["CWE-74", "CWE-94", "CWE-78"]
+match:
+  entrypoint_path_regex: "(mcp|tool|prompt|agent|webhook|callback)"
+  reaches_sink_kinds: ["shell", "code_exec", "file_read", "http_egress"]
+red_team_focus: >
+  Assess whether indirect prompt injection or untrusted tool arguments can cause
+  this handler to execute unintended shell commands, file reads, or outbound requests.
+skeptic_disproof_checklist:
+  - Are tool arguments schema-validated and path/URL-allowlisted before reaching the sink?
+  - Is human approval required for mutating or high-impact tool actions?
