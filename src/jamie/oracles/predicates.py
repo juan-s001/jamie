@@ -17,6 +17,9 @@ class PredicateVerdict(StrictModel):
     verified: bool
     detail: str
     evidence_hash: str | None = None
+    verifier_cmd_sha256: str | None = None
+    verifier_script_sha256: str | None = None
+    nonce_attested: bool | None = None
 
 
 def evaluate_canary_row(

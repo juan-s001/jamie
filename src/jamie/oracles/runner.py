@@ -20,6 +20,7 @@ class TestOracleResult(StrictModel):
     returncode: int
     stdout_ref: str | None = None
     stderr_ref: str | None = None
+    stdout_text: str = ""
     mutation: MutationReport | None = None
 
 
@@ -125,13 +126,15 @@ class TestOracle:
             timeout=timeout_s,
             check=False,
         )
-        out_hash = self._artifacts.put_bytes(self._redactor.scrub_canaries(proc.stdout).encode("utf-8"))
+        scrubbed_out = self._redactor.scrub_canaries(proc.stdout)
+        out_hash = self._artifacts.put_bytes(scrubbed_out.encode("utf-8"))
         err_hash = self._artifacts.put_bytes(self._redactor.scrub_canaries(proc.stderr).encode("utf-8"))
         return TestOracleResult(
             passed=proc.returncode == 0,
             returncode=proc.returncode,
             stdout_ref=out_hash,
             stderr_ref=err_hash,
+            stdout_text=scrubbed_out,
         )
 
 

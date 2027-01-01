@@ -167,7 +167,7 @@ def test_resume_rejects_dummy_comment_edit_that_does_not_fix_vulnerability(
             "--hmac-key-env",
             "JAMIE_DUMMY_KEY",
             "--verify-cmd",
-            f"{sys.executable} -c 'import sys; sys.exit(0)'",
+            f"{sys.executable} -c 'import os; print(\"JAMIE_VERIFIED:\" + os.environ[\"JAMIE_FINDING_ID\"] + \":\" + os.environ[\"JAMIE_VERIFY_NONCE\"])'",
         ]
     ) == 0
     res_out = json.loads(capsys.readouterr().out)

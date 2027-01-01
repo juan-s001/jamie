@@ -97,7 +97,10 @@ def test_verify_cmd_receives_per_finding_env_and_placeholders(tmp_path: Path) ->
         "assert os.environ['JAMIE_FINDING_FILE'] == arg_file\n"
         "assert os.environ['JAMIE_FINDING_CWE'] == arg_cwe\n"
         "assert os.environ['JAMIE_FINDING_ID']\n"
-        "sys.exit(0 if arg_file == 'a_sqli.py' else 1)\n",
+        "if arg_file == 'a_sqli.py':\n"
+        "    print(f'JAMIE_VERIFIED:{os.environ[\"JAMIE_FINDING_ID\"]}:{os.environ[\"JAMIE_VERIFY_NONCE\"]}')\n"
+        "    sys.exit(0)\n"
+        "sys.exit(1)\n",
         encoding="utf-8",
     )
 

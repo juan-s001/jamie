@@ -415,7 +415,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_resume.add_argument("--models", type=str, default=None, help="Optional models.yaml enabling path-guarded LLM SweAgent worktree patching")
     p_resume.add_argument("--profile", type=str, default="code_precision", help="Model profile in models.yaml for SWE patching (default: code_precision)")
     p_resume.add_argument("--hmac-key-env", type=str, default=None, help="Env var holding HMAC key for RoE & oracle MAC derivation")
-    p_resume.add_argument("--verify-cmd", type=str, default=None, help="Real verification command (e.g. reproducer script) required to mark findings VERIFIED")
+    p_resume.add_argument(
+        "--verify-cmd",
+        type=str,
+        default=None,
+        help="Per-finding verifier command (must exit 0 AND emit JAMIE_VERIFIED:<JAMIE_FINDING_ID>:<JAMIE_VERIFY_NONCE>)",
+    )
     p_resume.add_argument("--test-cmd", type=str, default=None, help="Optional test command executed during replay verification")
     p_resume.add_argument("--dry-run", action="store_true", help="Resume a dry-run mission without RoE signature check")
     p_resume.set_defaults(func=_cmd_resume)

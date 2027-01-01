@@ -96,7 +96,7 @@ def test_comment_only_diff_is_rejected_before_patch_candidate(tmp_path: Path) ->
         db_path=db_path,
         target_repo=repo,
         hmac_key=secret,
-        verify_cmd=[sys.executable, "-c", "import sys; sys.exit(0)"],
+        verify_cmd=[sys.executable, "-c", "import os; print(f'JAMIE_VERIFIED:{os.environ[\"JAMIE_FINDING_ID\"]}:{os.environ[\"JAMIE_VERIFY_NONCE\"]}')"],
     )
     assert res.findings_verified == 3
     assert res.findings_patched == 0
@@ -126,7 +126,7 @@ def test_fixing_one_of_three_same_sink_functions_closes_exactly_one_finding(tmp_
         db_path=db_path,
         target_repo=repo,
         hmac_key=secret,
-        verify_cmd=[sys.executable, "-c", "import sys; sys.exit(0)"],
+        verify_cmd=[sys.executable, "-c", "import os; print(f'JAMIE_VERIFIED:{os.environ[\"JAMIE_FINDING_ID\"]}:{os.environ[\"JAMIE_VERIFY_NONCE\"]}')"],
     )
     assert res.findings_verified == 3
     assert res.findings_closed == 1

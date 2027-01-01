@@ -139,7 +139,7 @@ def test_crash_recovery_resume_no_duplicate_oracles_and_tamper_fails_closed(
     assert cli_main(
         [
             "resume", "--roe", str(roe_path), "--db", str(db_path), "--target", str(target),
-            "--hmac-key-env", "JAMIE_CRASH_KEY", "--verify-cmd", f"{sys.executable} -c 'import sys; sys.exit(0)'",
+            "--hmac-key-env", "JAMIE_CRASH_KEY", "--verify-cmd", f"{sys.executable} -c 'import os; print(\"JAMIE_VERIFIED:\" + os.environ[\"JAMIE_FINDING_ID\"] + \":\" + os.environ[\"JAMIE_VERIFY_NONCE\"])'",
         ]
     ) == 0
     out = json.loads(capsys.readouterr().out)

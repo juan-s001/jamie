@@ -150,7 +150,7 @@ def test_llm_worktree_patcher_applies_valid_fix_and_closes_finding(tmp_path: Pat
             target_repo=repo,
             models_path=models_path,
             hmac_key=secret,
-            verify_cmd=[sys.executable, "-c", "import sys; sys.exit(0)"],
+            verify_cmd=[sys.executable, "-c", "import os; print(f'JAMIE_VERIFIED:{os.environ[\"JAMIE_FINDING_ID\"]}:{os.environ[\"JAMIE_VERIFY_NONCE\"]}')"],
         )
         assert res.llm_patches_attempted == 1
         assert res.llm_patches_blocked == 0
@@ -182,7 +182,7 @@ def test_llm_worktree_patcher_blocks_malicious_test_file_edit(tmp_path: Path) ->
             target_repo=repo,
             models_path=models_path,
             hmac_key=secret,
-            verify_cmd=[sys.executable, "-c", "import sys; sys.exit(0)"],
+            verify_cmd=[sys.executable, "-c", "import os; print(f'JAMIE_VERIFIED:{os.environ[\"JAMIE_FINDING_ID\"]}:{os.environ[\"JAMIE_VERIFY_NONCE\"]}')"],
         )
         assert res.llm_patches_attempted == 1
         assert res.llm_patches_blocked == 1

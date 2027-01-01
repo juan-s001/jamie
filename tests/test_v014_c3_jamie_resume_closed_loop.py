@@ -190,7 +190,7 @@ def test_full_cli_closed_loop_run_approve_resume_and_audit_verify(
             "--hmac-key-env",
             "JAMIE_RESUME_KEY",
             "--verify-cmd",
-            f"{sys.executable} -c 'import sys; sys.exit(0)'",
+            f"{sys.executable} -c 'import os; print(\"JAMIE_VERIFIED:\" + os.environ[\"JAMIE_FINDING_ID\"] + \":\" + os.environ[\"JAMIE_VERIFY_NONCE\"])'",
         ]
     )
     assert rc_res == 0

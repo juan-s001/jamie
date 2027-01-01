@@ -522,6 +522,27 @@ def _finding_still_present_in_repo(
     return False
 
 
+def _compute_verifier_provenance(rendered_cmd: list[str], cwd: Path) -> tuple[str, str | None]:
+    """Return (cmd_sha256, script_sha256) binding the exact verifier invocation and script file into audit events."""
+    import hashlib
+
+    cmd_sha = hashlib.sha256(json.dumps(rendered_cmd, separators=(",", ":")).encode("utf-8")).hexdigest()
+    script_sha: str | None = None
+    # Prefer script arguments (argv[1:]) over argv[0] interpreter binaries
+    for candidate_arg in rendered_cmd[1:] + rendered_cmd[:1]:
+        if not candidate_arg or candidate_arg.startswith("-"):
+            continue
+        p = Path(candidate_arg)
+        resolved = p if p.is_absolute() else (cwd / p)
+        try:
+            if resolved.is_file():
+                script_sha = hashlib.sha256(resolved.read_bytes()).hexdigest()
+                break
+        except OSError:
+            continue
+    return cmd_sha, script_sha
+
+
 def resume_mission(
     *,
     roe_path: Path,
@@ -539,12 +560,15 @@ def resume_mission(
     """Resume a paused mission after signed CP-4 approvals using ONLY real evidence (zero stub oracles).
 
     Fail-closed rules:
-    - Verification requires a real `verify_cmd` or `verification_probe` callable; otherwise findings move to `NEEDS_HUMAN`.
-    - Patching requires an actual non-empty git diff in `target_repo` touching the finding's file (or optional `--models`
-      LLM worktree patcher strictly gated by `validate_patch_candidate_paths` BEFORE writing).
-    - Replay re-scans `target_repo` (and runs `test_cmd` if given) to prove the finding is actually remediated.
+    - Verification requires a real `verify_cmd` (which must exit 0 AND emit the per-finding challenge-response token
+      `JAMIE_VERIFIED:<JAMIE_FINDING_ID>:<JAMIE_VERIFY_NONCE>`) or `verification_probe` callable; otherwise findings
+      move to `NEEDS_HUMAN` / `REJECTED`.
+    - Patching requires an actual non-empty substantive git diff in `target_repo` touching the finding's file (or
+      optional `--models` LLM worktree patcher strictly gated by `validate_patch_candidate_paths` BEFORE writing).
+    - Replay re-scans `target_repo` scoped by enclosing function (and runs `test_cmd` if given) to prove remediation.
     - Tier 3 Active Defense runs `simulate_dry_run` unless a real `defense_executor` callable is supplied.
     """
+    import secrets as _secrets_mod
     import subprocess
 
     from jamie.agents.phase1 import SweAgent
@@ -663,6 +687,7 @@ def resume_mission(
             cand_func = str(meta.get("function_name") or "")
             cand_title = str(meta.get("title") or fid)
             cand_line = int(meta.get("line_number") or meta.get("line_start") or 1)
+            verify_nonce = _secrets_mod.token_hex(16)
             finding_env = {
                 "JAMIE_FINDING_ID": fid,
                 "JAMIE_FINDING_CWE": cand_cwe,
@@ -670,6 +695,7 @@ def resume_mission(
                 "JAMIE_FINDING_LINE": str(cand_line),
                 "JAMIE_FINDING_SINK": cand_sink,
                 "JAMIE_FINDING_FUNCTION": cand_func,
+                "JAMIE_VERIFY_NONCE": verify_nonce,
             }
 
             if roe.autonomy.tier == 1:
@@ -698,7 +724,8 @@ def resume_mission(
                 if len(verify_cmd) == 1 and Path(verify_cmd[0]).name.lower() in ("true", "true.exe", ":"):
                     raise ValueError(
                         f"Refusing vacuous no-op --verify-cmd {verify_cmd!r}; supply a real per-finding verifier "
-                        "script reading JAMIE_FINDING_* env vars or {finding_id}/{file}/{line}/{cwe} placeholders"
+                        "script reading JAMIE_FINDING_* & JAMIE_VERIFY_NONCE and emitting "
+                        "JAMIE_VERIFIED:<JAMIE_FINDING_ID>:<JAMIE_VERIFY_NONCE>"
                     )
                 placeholders = {
                     "{finding_id}": fid,
@@ -707,6 +734,7 @@ def resume_mission(
                     "{line}": str(cand_line),
                     "{sink}": cand_sink,
                     "{function}": cand_func,
+                    "{verify_nonce}": verify_nonce,
                 }
                 rendered_cmd: list[str] = []
                 for tok in verify_cmd:
@@ -714,13 +742,35 @@ def resume_mission(
                     for ph, val in placeholders.items():
                         out_tok = out_tok.replace(ph, val)
                     rendered_cmd.append(out_tok)
+                cmd_sha256, script_sha256 = _compute_verifier_provenance(rendered_cmd, resolved_target)
                 cmd_res = test_oracle.run_command(rendered_cmd, cwd=resolved_target, env=finding_env)
-                verdict = PredicateVerdict(
-                    verified=cmd_res.passed,
-                    predicate_type="command_verifier",
-                    detail=f"Command {rendered_cmd!r} exited with code {cmd_res.returncode} for finding {fid}",
+                expected_attestation = f"JAMIE_VERIFIED:{fid}:{verify_nonce}"
+                attested = any(
+                    line.strip() == expected_attestation for line in cmd_res.stdout_text.splitlines()
                 )
-                raw_ev = f"verify_cmd:{fid}:{rendered_cmd!r}:rc={cmd_res.returncode}:stdout={cmd_res.stdout_ref}"
+                verified_ok = bool(cmd_res.passed and attested)
+                if cmd_res.passed and not attested:
+                    detail_msg = (
+                        f"Command {rendered_cmd!r} exited 0 for {fid} but did NOT emit required "
+                        f"per-finding challenge-response token JAMIE_VERIFIED:<finding_id>:<nonce> (fail-closed)"
+                    )
+                else:
+                    detail_msg = (
+                        f"Command {rendered_cmd!r} exited with code {cmd_res.returncode} "
+                        f"for finding {fid} (nonce_attested={attested})"
+                    )
+                verdict = PredicateVerdict(
+                    verified=verified_ok,
+                    predicate_type="command_verifier",
+                    detail=detail_msg,
+                    verifier_cmd_sha256=cmd_sha256,
+                    verifier_script_sha256=script_sha256,
+                    nonce_attested=attested,
+                )
+                raw_ev = (
+                    f"verify_cmd:{fid}:cmd_sha256={cmd_sha256}:script_sha256={script_sha256}:"
+                    f"rc={cmd_res.returncode}:nonce_attested={attested}:stdout={cmd_res.stdout_ref}"
+                )
 
             ver_oracle.record_verdict(
                 finding_id=fid,

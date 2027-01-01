@@ -242,7 +242,7 @@ jamie audit verify --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY
 jamie report --db ./jamie.db --mission <id> --format markdown|json|sarif [--output report.sarif]
 ```
 
-> `--verify-cmd` receives per-finding context via both `JAMIE_FINDING_{ID,CWE,FILE,LINE,SINK,FUNCTION}` environment variables and `{finding_id}`, `{cwe}`, `{file}`, `{line}`, `{sink}`, `{function}` placeholders, and rejects vacuous bare no-ops (`true`, `:`).
+> `--verify-cmd` receives per-finding context via `JAMIE_FINDING_{ID,CWE,FILE,LINE,SINK,FUNCTION}` + a fresh `JAMIE_VERIFY_NONCE` (and `{finding_id}`, `{cwe}`, `{file}`, `{line}`, `{sink}`, `{function}`, `{verify_nonce}` placeholders). To mark a finding `VERIFIED`, the verifier must **both** exit `0` and emit `JAMIE_VERIFIED:<JAMIE_FINDING_ID>:<JAMIE_VERIFY_NONCE>` on stdout (so no-ops like `true`, `echo ok`, `python3 -c pass`, or `sh -c true` fail closed). The verifier's command hash and script SHA-256 are recorded inside the MAC-signed `ORACLE_PASSED` audit event.
 
 ---
 
