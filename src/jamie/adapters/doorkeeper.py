@@ -57,5 +57,5 @@ class DoorkeeperClient:
             conn.close()
 
         # Fail-closed fallback to Jamie's built-in EgressGuard
-        validate_egress_target(target_url, allowed_hosts=self._allowed_hosts)
+        validate_egress_target(target_url, allowed_hosts=frozenset(self._allowed_hosts))
         return True, "builtin_fallback"

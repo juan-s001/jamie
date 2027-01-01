@@ -64,7 +64,9 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         print(f"  Candidates Found:    {result['candidates_found']}")
         print(f"  IaC Findings:        {result['iac_findings']}")
         print(f"  Blue Team Rules OK:  {result['detection_rules_passed']}")
-        print(f"  Pending CP-4 Gates:  {len(result['pending_checkpoints'])}")
+        pending = result["pending_checkpoints"]
+        pending_count = len(pending) if isinstance(pending, list) else 0
+        print(f"  Pending CP-4 Gates:  {pending_count}")
         print(f"  Audit Chain & MACs:  VALID ({result['audit_chain_events']} events)")
         print(f"  Markdown Report:     {result['report_md']}")
         print(f"  SARIF 2.1.0 Report:  {result['report_sarif']}")
@@ -72,9 +74,11 @@ def _cmd_demo(args: argparse.Namespace) -> int:
 
 
 def _cmd_scan(args: argparse.Namespace) -> int:
+    from typing import Any
+
     from jamie.runtime.runner import run_scan
 
-    res = run_scan(
+    res: dict[str, Any] = run_scan(
         Path(args.target),
         sast_backend=args.sast_backend,
         fail_on=args.fail_on,
@@ -92,9 +96,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             f"  Total Findings: {res['total_findings']} (by severity: {res['by_severity']})",
             f"  Gate (fail-on={res['fail_on']}): {'PASS' if res['gate_passed'] else 'FAIL'}",
         ]
-        for f in res["findings"]:  # type: ignore[union-attr]
+        for f in res["findings"]:
             lines.append(f"  - [{f['severity'].upper()}] {f['cwe']} {f['file_path']}:{f['line_start']} — {f['title']}")
-        for iac in res["iac_findings"]:  # type: ignore[union-attr]
+        for iac in res["iac_findings"]:
             lines.append(f"  - [{iac['severity'].upper()}] {iac['rule_id']} {iac['file_path']} — {iac['message']}")
         rendered = "\n".join(lines) + "\n"
 
@@ -102,7 +106,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         Path(args.output).write_text(rendered, encoding="utf-8")
     else:
         print(rendered, end="")
-    return int(res["exit_code"])  # type: ignore[arg-type]
+    return int(res["exit_code"])
 
 
 def _cmd_run(args: argparse.Namespace) -> int:

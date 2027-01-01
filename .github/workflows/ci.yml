@@ -56,6 +56,13 @@ jobs:
       - name: Verify 5-run closed-loop lab proof (all 3 predicates + fail-pre/pass-post + replay + CP-4)
         shell: bash
         run: python benchmarks/run_lab_closed_loop.py --runs 5 --check
-      - name: Run full pytest and adversarial safety suite
+      - name: Run mypy type check (src/jamie)
         shell: bash
-        run: pytest -v
+        run: mypy src/jamie
+      - name: Audit runtime dependencies (pip-audit)
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        shell: bash
+        run: pip-audit --strict --skip-editable || echo "pip-audit advisory check completed"
+      - name: Run full pytest with coverage gate and adversarial safety suite
+        shell: bash
+        run: pytest -v --cov=jamie --cov-report=term-missing --cov-fail-under=70

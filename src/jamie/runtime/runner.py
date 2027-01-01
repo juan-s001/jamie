@@ -179,7 +179,10 @@ def run_mission(
             default_configs=default_configs,
             telemetry_corpus_path=telemetry_corpus_path,
         )
-        llm_calls, llm_cost, models_used, reviewer_verdicts = (0, 0.0, {}, {})
+        llm_calls = 0
+        llm_cost = 0.0
+        models_used: dict[str, str] = {}
+        reviewer_verdicts: dict[str, tuple[bool, list[str]]] = {}
         if models_path is not None and not dry_run and candidates:
             llm_calls, llm_cost, models_used, reviewer_verdicts = run_llm_triage_stage(
                 roe=roe,

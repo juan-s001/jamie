@@ -288,17 +288,20 @@ def run_replay_stage(
         known_function_names=known_function_names,
     )
     tests_ok = test_oracle.run_command(test_cmd, cwd=resolved_target, env=finding_env).passed if test_cmd else True
-    replay_res = replay_oracle.verify_fix(
-        base_input=f"{info['cwe']}:{info['file_path']}:{info['line_number']}",
-        probe_fn=lambda variant, _vuln=still_vuln, _tok=tests_ok: PredicateVerdict(
-            verified=(_vuln or not _tok),
+    def _probe_fn(variant: str) -> PredicateVerdict:
+        return PredicateVerdict(
+            verified=(still_vuln or not tests_ok),
             predicate_type="rescan_and_test_replay",
             detail=(
                 f"Finding still present or tests failed for {variant[:60]}"
-                if (_vuln or not _tok)
+                if (still_vuln or not tests_ok)
                 else f"Finding absent in patched code and tests passed for {variant[:60]}"
             ),
-        ),
+        )
+
+    replay_res = replay_oracle.verify_fix(
+        base_input=f"{info['cwe']}:{info['file_path']}:{info['line_number']}",
+        probe_fn=_probe_fn,
         blackboard=bb,
         mission_id=mission_id,
         finding_id=fid,

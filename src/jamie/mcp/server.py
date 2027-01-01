@@ -192,7 +192,8 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
     """Process a single JSON-RPC 2.0 request dict and return the response dict (or None for notifications)."""
     req_id = req.get("id")
     method = req.get("method")
-    params = req.get("params") if isinstance(req.get("params"), dict) else {}
+    raw_params = req.get("params")
+    params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
 
     # Notifications (no id) must not receive a response
     if req_id is None and isinstance(method, str) and method.startswith("notifications/"):
@@ -217,7 +218,8 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
 
     if method == "tools/call":
         tool_name = str(params.get("name") or "")
-        arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        raw_args = params.get("arguments")
+        arguments: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
         try:
             data = _call_tool(tool_name, arguments)
             return {
