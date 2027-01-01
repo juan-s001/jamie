@@ -374,10 +374,19 @@ def _process_one_cp4_finding(
         return orch, changed
     counts["patched"] += 1
 
+    known_funcs = {
+        str(m.get("function_name"))
+        for m in finding_meta.values()
+        if m.get("file_path") == info["file_path"]
+        and m.get("cwe") == info["cwe"]
+        and m.get("sink_symbol") == info["sink_symbol"]
+        and m.get("function_name")
+    }
     orch, closed_ok = run_replay_stage(
         orch=orch, bb=bb, mission_id=roe.mission_id, info=info, finding_env=f_env,
         resolved_target=resolved_target, oracle_secret=oracle_secret,
         replay_oracle=replay_oracle, test_oracle=test_oracle, test_cmd=test_cmd,
+        known_function_names=known_funcs,
     )
     if closed_ok:
         counts["replay_blocked"] += 1

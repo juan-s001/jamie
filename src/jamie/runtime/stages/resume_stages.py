@@ -49,8 +49,9 @@ def finding_still_present_in_repo(
     cwe: str,
     sink_symbol: str,
     function_name: str = "",
+    known_function_names: set[str] | None = None,
 ) -> bool:
-    """Re-run deterministic AST SAST / route discovery to check whether a finding still exists."""
+    """Re-run deterministic AST SAST / route discovery and fail closed if the sink persists or moved to a new function."""
     from jamie.agents.ast_routes import discover_python_routes
     from jamie.agents.ast_sast import scan_python_ast_sast
 
@@ -64,9 +65,12 @@ def finding_still_present_in_repo(
             continue
         if sink_symbol and sf.sink_symbol != sink_symbol:
             continue
-        if function_name and sf.function_name and sf.function_name != function_name:
-            continue
-        return True
+        if not function_name or not sf.function_name or sf.function_name == function_name:
+            return True
+        # Cross-function sink-move guard: if the same (file, cwe, sink) appears in a function
+        # that was NOT part of the pre-patch candidate baseline, treat the finding as moved, not fixed!
+        if known_function_names is not None and sf.function_name not in known_function_names:
+            return True
     return False
 
 
@@ -171,6 +175,7 @@ def run_verify_stage(
             verified=bool(cmd_res.passed and attested),
             predicate_type="command_verifier",
             detail=detail,
+            verification_level="command_attested",
             verifier_cmd_sha256=cmd_sha,
             verifier_script_sha256=script_sha,
             nonce_attested=attested,
@@ -270,6 +275,7 @@ def run_replay_stage(
     replay_oracle: ReplayOracle,
     test_oracle: TestOracle,
     test_cmd: list[str] | None,
+    known_function_names: set[str] | None = None,
 ) -> tuple[DeterministicOrchestrator, bool]:
     """Run function-scoped AST replay re-scan (and optional test_cmd) and close finding when fixed."""
     fid = str(info["fid"])
@@ -279,6 +285,7 @@ def run_replay_stage(
         cwe=str(info["cwe"]),
         sink_symbol=str(info["sink_symbol"]),
         function_name=str(info["function_name"]),
+        known_function_names=known_function_names,
     )
     tests_ok = test_oracle.run_command(test_cmd, cwd=resolved_target, env=finding_env).passed if test_cmd else True
     replay_res = replay_oracle.verify_fix(

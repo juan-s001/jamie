@@ -17,6 +17,7 @@ class PredicateVerdict(StrictModel):
     verified: bool
     detail: str
     evidence_hash: str | None = None
+    verification_level: str | None = None
     verifier_cmd_sha256: str | None = None
     verifier_script_sha256: str | None = None
     nonce_attested: bool | None = None
@@ -44,6 +45,7 @@ def evaluate_canary_row(
         predicate_type="canary_row",
         verified=hit,
         detail="Canary row observed in response" if hit else "Canary row absent from response",
+        verification_level="oracle_verified",
     )
 
 
@@ -87,6 +89,7 @@ def evaluate_oob_canary(
         predicate_type="oob_canary",
         verified=hit,
         detail=f"OOB canary recorded {count} hit(s)" if hit else "No OOB canary hit recorded",
+        verification_level="oracle_verified",
     )
 
 
@@ -115,6 +118,7 @@ def evaluate_cross_identity_differential(
             predicate_type="cross_identity_differential",
             verified=False,
             detail=f"Owner baseline check failed (status={baseline_status})",
+            verification_level="oracle_verified",
         )
 
     probe_leaked = 200 <= probe_status < 300 and canary_value in probe_body
@@ -123,9 +127,11 @@ def evaluate_cross_identity_differential(
             predicate_type="cross_identity_differential",
             verified=True,
             detail=f"Cross-identity probe received status={probe_status} with owner canary",
+            verification_level="oracle_verified",
         )
     return PredicateVerdict(
         predicate_type="cross_identity_differential",
         verified=False,
         detail=f"Cross-identity probe blocked (status={probe_status})",
+        verification_level="oracle_verified",
     )
