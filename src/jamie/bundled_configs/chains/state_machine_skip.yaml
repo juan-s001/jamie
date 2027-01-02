@@ -1,0 +1,14 @@
+id: chain-state-machine-skip
+title: Unauthenticated Mutating Endpoint / Workflow State-Transition Bypass
+severity: high
+cwes: ["CWE-841", "CWE-862"]
+match:
+  entrypoint_path_regex: "^/api/"
+  http_methods: ["POST", "PUT", "PATCH", "DELETE"]
+  require_missing_auth: true
+red_team_focus: >
+  Check whether a caller can invoke this mutating endpoint out of sequence, replay it,
+  or bypass a required prior state/approval check.
+skeptic_disproof_checklist:
+  - Is CSRF/auth/idempotency enforced globally by middleware outside this handler?
+  - Is the state transition guarded atomically in the database or state machine?

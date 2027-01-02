@@ -45,7 +45,7 @@ jamie = "jamie.cli.main:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-jamie = ["bundled_configs/*.yaml", "bundled_configs/core/*.yaml"]
+jamie = ["bundled_configs/*.yaml", "bundled_configs/core/*.yaml", "bundled_configs/chains/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

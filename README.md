@@ -240,6 +240,11 @@ jamie resume --roe ./roe.signed.yaml --target ./app --db ./jamie.db --hmac-key-e
   --verify-cmd "python scripts/repro.py {file} {line} {cwe}" [--test-cmd "pytest -q"] [--models ./configs/models.example.yaml]
 jamie audit verify --db ./jamie.db --hmac-key-env JAMIE_ROE_KEY
 jamie report --db ./jamie.db --mission <id> --format markdown|json|sarif [--output report.sarif]
+
+# Proactive White-Box AI Hunt & Incremental Watch (see docs/PROACTIVE_GUIDE.md)
+jamie chains list [--chains-dir ./my-chains]
+jamie hunt [target] [--chains-dir ./my-chains] [--invariants ./invariants.yaml] [--osv-dir ./osv | --osv-online] [--models ./models.yaml] [--max-budget-usd 2.0] [--json]
+jamie watch [target] --state-db .jamie/watch_state.db --once [--chains-dir ./my-chains] [--invariants ./invariants.yaml] [--osv-dir ./osv] [--models ./models.yaml] [--json]
 ```
 
 > `--verify-cmd` receives per-finding context via `JAMIE_FINDING_{ID,CWE,FILE,LINE,SINK,FUNCTION}` + a fresh `JAMIE_VERIFY_NONCE` (and `{finding_id}`, `{cwe}`, `{file}`, `{line}`, `{sink}`, `{function}`, `{verify_nonce}` placeholders). To mark a finding `VERIFIED`, the verifier must **both** exit `0` and emit `JAMIE_VERIFIED:<JAMIE_FINDING_ID>:<JAMIE_VERIFY_NONCE>` on stdout (so no-ops like `true`, `echo ok`, `python3 -c pass`, or `sh -c true` fail closed). The verifier's command hash and script SHA-256 are recorded inside the MAC-signed `ORACLE_PASSED` audit event.
@@ -248,5 +253,5 @@ jamie report --db ./jamie.db --mission <id> --format markdown|json|sarif [--outp
 
 ## Docs & License
 
-- [Implementation Status (What Works Today vs. Roadmap)](docs/STATUS.md) · [Benchmarks](BENCHMARK.md) · [Architecture & Design (v1.2)](docs/DESIGN.md) · [Decisions (ADR-001)](docs/DECISIONS.md) · [Ecosystem Analysis](docs/ECOSYSTEM_ANALYSIS.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
+- [Proactive White-Box AI Guide](docs/PROACTIVE_GUIDE.md) · [Implementation Status (What Works Today vs. Roadmap)](docs/STATUS.md) · [Benchmarks](BENCHMARK.md) · [Architecture & Design (v1.2)](docs/DESIGN.md) · [Decisions (ADR-001)](docs/DECISIONS.md) · [Ecosystem Analysis](docs/ECOSYSTEM_ANALYSIS.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
 - Licensed under the [Apache License 2.0](LICENSE).

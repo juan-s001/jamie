@@ -1,0 +1,14 @@
+id: chain-ssrf-to-iam-pivot
+title: Unvalidated Outbound Fetch Amplified by Over-Privileged IaC
+severity: high
+cwes: ["CWE-918"]
+match:
+  entrypoint_path_regex: ".*"
+  reaches_sink_kinds: ["http_egress"]
+  iac_amplifiers: ["IAC-DOCKER-001", "IAC-DOCKER-002", "IAC-K8S-001", "IAC-TF-001"]
+red_team_focus: >
+  Trace whether attacker-controlled URLs or callbacks reach an outbound HTTP client
+  and assess blast radius against cloud metadata or internal services given the IaC config.
+skeptic_disproof_checklist:
+  - Is outbound egress constrained by a strict host/path allowlist and IP pinning?
+  - Does the container/cluster enforce egress network policies blocking link-local metadata IPs?

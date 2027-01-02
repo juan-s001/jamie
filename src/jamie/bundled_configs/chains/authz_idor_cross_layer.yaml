@@ -1,0 +1,15 @@
+id: chain-authz-idor-cross-layer
+title: Cross-Layer Missing Auth / IDOR to Sensitive Sink
+severity: high
+cwes: ["CWE-639", "CWE-862"]
+match:
+  entrypoint_path_regex: "^/api/"
+  require_missing_auth: true
+  missing_callees_any: ["require_admin", "verify_tenant_scope", "check_record_owner"]
+  reaches_sink_kinds: ["sql", "file_read"]
+red_team_focus: >
+  Attempt to construct a concrete cross-identity or unauthenticated request path
+  reaching the database/file sink. Cite exact file:line hops across helper calls.
+skeptic_disproof_checklist:
+  - Is global router/WSGI/ASGI middleware enforcing authentication upstream?
+  - Is caller identity or tenant_id derived from a verified session token rather than request input?

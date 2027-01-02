@@ -60,7 +60,9 @@ class InvariantViolation(StrictModel):
 
 def default_chains_dir() -> Path:
     repo_dir = Path(__file__).resolve().parents[3] / "configs" / "chains"
-    return repo_dir
+    if repo_dir.is_dir():
+        return repo_dir
+    return Path(__file__).resolve().parents[1] / "bundled_configs" / "chains"
 
 
 def load_chain_playbooks(extra_dirs: list[Path] | None = None, *, include_defaults: bool = True) -> list[ChainPlaybook]:
