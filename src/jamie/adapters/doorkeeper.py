@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 from urllib.parse import urlparse
 
 from jamie.policy.egress import EgressBlockedError, validate_egress_target
 
+_LOGGER = logging.getLogger(__name__)
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -51,8 +53,12 @@ class DoorkeeperClient:
                     return True, "doorkeeper"
         except EgressBlockedError:
             raise
-        except (OSError, http.client.HTTPException, json.JSONDecodeError, ValueError):
-            pass
+        except (OSError, http.client.HTTPException, json.JSONDecodeError, ValueError) as exc:
+            _LOGGER.warning(
+                "Doorkeeper unreachable/invalid response (%s) for %s; falling back to builtin EgressGuard",
+                exc,
+                target_url,
+            )
         finally:
             conn.close()
 
