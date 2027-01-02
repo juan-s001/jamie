@@ -12,7 +12,7 @@ All numbers below are reproducible locally and gated in CI on every push (Ubuntu
 python benchmarks/run_external_benchmark.py --check
 ```
 
-### Measured Results (`v0.2.1`)
+### Measured Results (`v0.3.0`, post-`ast_taint`)
 
 | Metric | Value |
 | :--- | :--- |

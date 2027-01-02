@@ -8,7 +8,7 @@ Jamie's proactive mode lets you run a **white-box Red-Team vs. Skeptic AI loop**
 4. **Multi-Ecosystem CVE Reachability** — Offline-first OSV JSON (`--osv-dir`) or explicit opt-in `--osv-online` across Python (`requirements*.txt`, `pyproject.toml`), JS/TS (`package.json`), Go (`go.mod`), and Rust (`Cargo.toml`).
 5. **Incremental Watch Mode** — `jamie watch --state-db` persists finding fingerprints in SQLite so scheduled runs report only *new* drift.
 
-> **Honest verification level:** Arena verdicts that survive Skeptic review are labeled `verification_level: "architectural_risk"`. They are *not* `oracle_verified` until reproduced by an independent oracle or verifier command.
+> **Honest verification level (experimental / unbenchmarked):** The multi-language Context Graph (outside Python AST) uses regex heuristics and has not yet been externally benchmarked for precision/recall. Arena verdicts that survive Skeptic review are labeled `verification_level: "architectural_risk"`—they are *not* `oracle_verified` until reproduced by an independent oracle or verifier command.
 
 ---
 
