@@ -30,6 +30,7 @@ class HuntReport(StrictModel):
     playbooks_loaded: int
     chain_matches: list[ChainMatch] = []
     invariant_violations: list[InvariantViolation] = []
+    cve_source: str = "none"  # "none" | "offline_osv" | "online_osv" | "offline_and_online_osv"
     cve_findings: list[CveReachabilityFinding] = []
     arena_verdicts: list[ArenaVerdict] = []
     total_llm_cost_usd: float = 0.0
@@ -101,6 +102,14 @@ def run_proactive_hunt(
     if invariants_path is not None:
         violations = evaluate_invariants(graph, load_invariants(invariants_path))
 
+    if osv_dir is not None and osv_online:
+        cve_source = "offline_and_online_osv"
+    elif osv_dir is not None:
+        cve_source = "offline_osv"
+    elif osv_online:
+        cve_source = "online_osv"
+    else:
+        cve_source = "none"
     cve_findings = analyze_cve_reachability(resolved, graph, osv_dir=osv_dir, osv_online=osv_online)
 
     verdicts: list[ArenaVerdict] = []
@@ -122,6 +131,7 @@ def run_proactive_hunt(
         playbooks_loaded=len(playbooks),
         chain_matches=matches,
         invariant_violations=violations,
+        cve_source=cve_source,
         cve_findings=cve_findings,
         arena_verdicts=verdicts,
         total_llm_cost_usd=spent,

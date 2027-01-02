@@ -78,6 +78,34 @@ def _collect_iac_findings(blackboard: Blackboard, mission_id: str) -> list[dict[
     return iac_findings
 
 
+def _format_sarif_result(f: dict[str, Any]) -> dict[str, Any]:
+    ver_suffix = f" (verification: {f['verification_level']})" if f.get("verification_level") else ""
+    rev_suffix = (
+        f" (Reviewer: {'CONCURS' if f['reviewer_concurs'] else 'DOES NOT CONCUR'})"
+        if f.get("reviewer_concurs") is not None
+        else ""
+    )
+    return {
+        "ruleId": str(f.get("cwe") or "JAMIE-FINDING"),
+        "level": "warning" if f["state"] not in ("VERIFIED", "ESCALATED") else "error",
+        "message": {"text": f"[{f['state']}] {f['title']}{ver_suffix}{rev_suffix}"},
+        "properties": {
+            "verification_level": f.get("verification_level"),
+            "nonce_attested": f.get("nonce_attested"),
+            "reviewer_concurs": f.get("reviewer_concurs"),
+            "reviewer_comments": f.get("reviewer_comments", []),
+        },
+        "locations": [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {"uri": str(f["file_path"])},
+                    "region": {"startLine": int(f["line_start"])},
+                }
+            }
+        ],
+    }
+
+
 def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdown") -> str:
     """Export mission findings and audit summary in `markdown`, `json`, or `sarif` (2.1.0)."""
     findings_map = _collect_findings_summary(blackboard, mission_id)
@@ -113,42 +141,7 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
                             "rules": [],
                         }
                     },
-                    "results": [
-                        {
-                            "ruleId": str(f.get("cwe") or "JAMIE-FINDING"),
-                            "level": "warning" if f["state"] not in ("VERIFIED", "ESCALATED") else "error",
-                            "message": {
-                                "text": (
-                                    f"[{f['state']}] {f['title']}"
-                                    + (
-                                        f" (verification: {f['verification_level']})"
-                                        if f.get("verification_level")
-                                        else ""
-                                    )
-                                    + (
-                                        f" (Reviewer: {'CONCURS' if f['reviewer_concurs'] else 'DOES NOT CONCUR'})"
-                                        if f.get("reviewer_concurs") is not None
-                                        else ""
-                                    )
-                                )
-                            },
-                            "properties": {
-                                "verification_level": f.get("verification_level"),
-                                "nonce_attested": f.get("nonce_attested"),
-                                "reviewer_concurs": f.get("reviewer_concurs"),
-                                "reviewer_comments": f.get("reviewer_comments", []),
-                            },
-                            "locations": [
-                                {
-                                    "physicalLocation": {
-                                        "artifactLocation": {"uri": str(f["file_path"])},
-                                        "region": {"startLine": int(f["line_start"])},
-                                    }
-                                }
-                            ],
-                        }
-                        for f in findings
-                    ],
+                    "results": [_format_sarif_result(f) for f in findings],
                 }
             ],
         }

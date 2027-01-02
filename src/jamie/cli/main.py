@@ -401,7 +401,12 @@ def _cmd_hunt(args: argparse.Namespace) -> int:
         print(f"  Graph Summary:       {report.graph_summary}")
         print(f"  Chain Playbooks:     {report.playbooks_loaded} loaded, {len(report.chain_matches)} matched")
         print(f"  Invariant Violations:{len(report.invariant_violations)}")
-        print(f"  CVE Findings:        {len(report.cve_findings)}")
+        cve_line = (
+            "not checked (no --osv-dir or --osv-online)"
+            if report.cve_source == "none"
+            else f"{len(report.cve_findings)} (source: {report.cve_source})"
+        )
+        print(f"  CVE Findings:        {cve_line}")
         print(f"  Arena Verdicts:      {len(report.arena_verdicts)} (cost: ${report.total_llm_cost_usd:.4f})")
     return 0
 
@@ -425,10 +430,15 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     if args.json_output:
         print(json.dumps(report.model_dump(mode="json"), indent=2))
     else:
+        cve_line = (
+            "not checked (no --osv-dir or --osv-online)"
+            if report.cve_source == "none"
+            else f"{len(report.cve_findings)} (source: {report.cve_source})"
+        )
         print(f"Jamie Watch Cycle ({report.target})")
         print(f"  New Findings Drift:  {len(report.new_fingerprints)}")
         print(f"  Chain Matches:       {len(report.chain_matches)}")
-        print(f"  CVE Findings:        {len(report.cve_findings)}")
+        print(f"  CVE Findings:        {cve_line}")
     return 0
 
 

@@ -285,6 +285,7 @@ profiles:
         assert report["playbooks_loaded"] == 6  # 5 built-in + 1 custom
         assert len(report["invariant_violations"]) >= 1
 
+        assert report["cve_source"] == "offline_osv"
         cve_by_pkg = {c["package_name"]: c["reachability"] for c in report["cve_findings"]}
         assert cve_by_pkg["requests"] == "REACHABLE"
         assert cve_by_pkg["lodash"] in ("IMPORTED", "REACHABLE")
@@ -515,3 +516,22 @@ profiles:
         assert len(report["chain_matches"]) >= 2
         assert len(report["arena_verdicts"]) == 1
         assert report["total_llm_cost_usd"] >= 0.01
+
+
+def test_hunt_prints_explicit_not_checked_when_no_osv_source(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "reqrepo"
+    repo.mkdir()
+    (repo / "requirements.txt").write_text("requests==2.19.0\npyyaml==5.3\n", encoding="utf-8")
+
+    rc = cli_main(["hunt", str(repo)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "not checked (no --osv-dir or --osv-online)" in out
+
+    rc_json = cli_main(["hunt", str(repo), "--json"])
+    assert rc_json == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["cve_source"] == "none"
+    assert report["cve_findings"] == []
