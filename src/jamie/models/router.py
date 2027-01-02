@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -183,7 +184,12 @@ class ModelRouter:
 
         parsed_json: dict[str, Any] | None = None
         if response_schema is not None:
-            parsed_json = json.loads(content)
+            try:
+                loaded = json.loads(content)
+                if isinstance(loaded, dict):
+                    parsed_json = loaded
+            except json.JSONDecodeError:
+                parsed_json = None
 
         if self._bb is not None:
             self._bb.append_event(
@@ -259,17 +265,30 @@ class ModelRouter:
         payload: dict[str, Any],
         headers: dict[str, str],
         timeout_s: int,
+        *,
+        max_retries: int = 2,
     ) -> dict[str, Any]:
         body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=body,
-            headers={"Content-Type": "application/json", **headers},
-            method="POST",
-        )
-        with self._opener.open(req, timeout=timeout_s) as resp:
-            raw = resp.read().decode("utf-8")
-        return json.loads(raw)
+        last_exc: Exception | None = None
+        for attempt in range(max_retries + 1):
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={"Content-Type": "application/json", **headers},
+                method="POST",
+            )
+            try:
+                with self._opener.open(req, timeout=timeout_s) as resp:
+                    raw = resp.read().decode("utf-8")
+                return json.loads(raw)
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                if 500 <= exc.code < 600 and attempt < max_retries:
+                    time.sleep(0.05 * (2**attempt))
+                    continue
+                raise
+        assert last_exc is not None
+        raise last_exc
 
     def _call_openai_compat(
         self,
