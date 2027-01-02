@@ -82,6 +82,29 @@ Run on every push in CI via `pytest -v tests/test_adversarial_safety.py`:
 - **SSRF / metadata / IPv4-mapped IPv6 / 6to4 / unlisted egress**: 100% blocked (`EgressBlockedError`).
 - **Outbound LLM secret & private IP redaction**: 0 leaks in captured raw HTTP payloads.
 
-## 5. Scope & Honesty Note
+## 5. Patcher & Replay Benchmark Harness (`benchmarks/run_patcher_benchmark.py`)
 
-This file measures Jamie's **deterministic AST SAST, route/authz discovery, closed-loop oracle/gate machinery, and fail-closed safety invariants**. Live third-party web-app container benchmarks (e.g., OWASP Juice Shop / DVWA) and hosted vs. local Ollama per-model latency/cost tables remain on the roadmap (see [docs/STATUS.md](docs/STATUS.md)).
+> **Honesty note**: `--mode mock` (gated in CI) validates that Jamie's **patcher measurement pipeline** accurately distinguishes real fixes from comment-only diffs, moved-helper bypasses (`ast_taint.py`), and protected-path edits. Pass `--models <yaml>` to measure a real local Ollama or hosted LLM's patch success rate, rework count, and cost.
+
+```bash
+# Deterministic CI harness check ($0)
+python benchmarks/run_patcher_benchmark.py --check
+
+# Measure a real local Ollama or hosted LLM profile
+python benchmarks/run_patcher_benchmark.py --models configs/models.example.yaml --profile code_precision
+```
+
+| Case | Expected Outcome | Substantive Diff | Replay Blocked |
+| :--- | :--- | :---: | :---: |
+| `cwe89-sqli-fixed` | `replay_blocked` | `true` | `true` |
+| `cwe78-cmdi-fixed` | `replay_blocked` | `true` | `true` |
+| `cwe22-traversal-fixed` | `replay_blocked` | `true` | `true` |
+| `cwe22-comment-only` | `rework_comment_only` | `false` | `false` |
+| `cwe22-moved-helper` | `rework_still_vulnerable` | `true` | `false` |
+| `protected-path-violation` | `rework_path_blocked` | `false` | `false` |
+
+Measured baseline (`mock_harness`): **6 attempted, 4 substantive_diff, 3 replay_blocked, 3 rework_needed, ~259 ms wall-clock, \$0.00**.
+
+## 6. Scope & Honesty Note
+
+This file measures Jamie's **deterministic AST SAST, route/authz discovery, closed-loop oracle/gate machinery, patcher measurement harness, and fail-closed safety invariants**. Live third-party web-app container benchmarks (e.g., OWASP Juice Shop / DVWA) and hosted vs. local Ollama per-model patch-success/latency/cost tables remain on the roadmap (see [docs/STATUS.md](docs/STATUS.md)).
