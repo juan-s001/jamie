@@ -34,9 +34,22 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "git_installed": shutil.which("git") is not None,
         "docker_available": SandboxBroker.is_docker_available(),
     }
+    probes_ok = True
     if args.models:
+        from jamie.models.router import ModelRouter
+
         cfg = load_models_config(Path(args.models))
         checks["models_profiles"] = sorted(cfg.profiles.keys())
+        if getattr(args, "probe", False):
+            router = ModelRouter(cfg, mission_id="jamie-doctor")
+            probe_results: dict[str, dict[str, object]] = {}
+            for pname in sorted(cfg.profiles.keys()):
+                ok, detail = router.probe_profile(pname)
+                probe_results[pname] = {"ok": ok, "detail": detail}
+                if not ok:
+                    probes_ok = False
+            checks["models_probe"] = probe_results
+            checks["models_probe_ok"] = probes_ok
     if getattr(args, "roe", None):
         roe = load_roe(Path(args.roe))
         warn = validate_roe_window(roe, warn_days=90)
@@ -45,7 +58,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if warn:
             print(warn, file=sys.stderr)
     print(json.dumps(checks, indent=2))
-    return 0 if checks["python_ok"] and checks["git_installed"] else 1
+    return 0 if checks["python_ok"] and checks["git_installed"] and probes_ok else 1
 
 
 def _cmd_demo(args: argparse.Namespace) -> int:
@@ -448,6 +461,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_doc = sub.add_parser("doctor", help="Check runtime environment, optional models.yaml, and optional roe.yaml window")
     p_doc.add_argument("--models", type=str, default=None, help="Path to models.yaml")
+    p_doc.add_argument("--probe", action="store_true", help="Run ModelRouter.probe_profile() on each profile in --models")
     p_doc.add_argument("--roe", type=str, default=None, help="Optional path to roe.yaml to check active window (<90d warns)")
     p_doc.set_defaults(func=_cmd_doctor)
 

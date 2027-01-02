@@ -69,7 +69,7 @@ Drop into `claude_desktop_config.json`, `.cursor/mcp.json`, or your MCP client c
 Jamie ships a composite action at [`.github/actions/jamie-scan/action.yml`](.github/actions/jamie-scan/action.yml) and dogfoods it on its own `src/` on every push ([`self-action.yml`](.github/workflows/self-action.yml)):
 
 ```yaml
-- uses: juan-s001/jamie/.github/actions/jamie-scan@v0.2.1
+- uses: juan-s001/jamie/.github/actions/jamie-scan@v0.3.0
   with:
     target: src
     fail-on: high
@@ -83,8 +83,8 @@ Jamie ships a composite action at [`.github/actions/jamie-scan/action.yml`](.git
 Multi-stage `python:3.12-slim` image running as non-root `uid 10001`, tested with `--read-only`:
 
 ```bash
-docker run --rm --read-only --tmpfs /tmp ghcr.io/juan-s001/jamie:0.2.1 doctor
-docker run --rm --read-only --tmpfs /tmp -v "$PWD:/workspace:ro" ghcr.io/juan-s001/jamie:0.2.1 scan /workspace --fail-on high
+docker run --rm --read-only --tmpfs /tmp ghcr.io/juan-s001/jamie:0.3.0 doctor
+docker run --rm --read-only --tmpfs /tmp -v "$PWD:/workspace:ro" ghcr.io/juan-s001/jamie:0.3.0 scan /workspace --fail-on high
 ```
 
 ---
