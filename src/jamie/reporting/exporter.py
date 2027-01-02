@@ -33,6 +33,8 @@ def _collect_findings_summary(blackboard: Blackboard, mission_id: str) -> dict[s
                 "file_path": "unknown",
                 "line_start": 1,
                 "cwe": None,
+                "verification_level": None,
+                "nonce_attested": None,
                 "reviewer_concurs": None,
                 "reviewer_comments": [],
                 "events": 0,
@@ -47,6 +49,11 @@ def _collect_findings_summary(blackboard: Blackboard, mission_id: str) -> dict[s
             entry["state"] = "CANDIDATE"
         elif ev.event_type == EventType.FINDING_STATE_CHANGED:
             entry["state"] = ev.payload.get("to") or ev.payload.get("to_state") or entry["state"]
+        elif ev.event_type in (EventType.ORACLE_PASSED, EventType.ORACLE_FAILED):
+            if ev.payload.get("verification_level"):
+                entry["verification_level"] = ev.payload["verification_level"]
+            if "nonce_attested" in ev.payload and ev.payload["nonce_attested"] is not None:
+                entry["nonce_attested"] = bool(ev.payload["nonce_attested"])
         elif ev.event_type == EventType.REVIEW_NOTE_RECORDED:
             entry["reviewer_concurs"] = ev.payload.get("concurs")
             entry["reviewer_comments"] = list(ev.payload.get("comments") or [])
@@ -114,6 +121,11 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
                                 "text": (
                                     f"[{f['state']}] {f['title']}"
                                     + (
+                                        f" (verification: {f['verification_level']})"
+                                        if f.get("verification_level")
+                                        else ""
+                                    )
+                                    + (
                                         f" (Reviewer: {'CONCURS' if f['reviewer_concurs'] else 'DOES NOT CONCUR'})"
                                         if f.get("reviewer_concurs") is not None
                                         else ""
@@ -121,6 +133,8 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
                                 )
                             },
                             "properties": {
+                                "verification_level": f.get("verification_level"),
+                                "nonce_attested": f.get("nonce_attested"),
                                 "reviewer_concurs": f.get("reviewer_concurs"),
                                 "reviewer_comments": f.get("reviewer_comments", []),
                             },
@@ -149,17 +163,18 @@ def export_report(blackboard: Blackboard, *, mission_id: str, fmt: str = "markdo
             f"- **IaC Findings**: {len(iac_findings)}",
             f"- **Complexity Hotspots**: {len(hotspots)}",
             "",
-            "| Finding ID | State | Reviewer | CWE | Location | Title |",
-            "| :--- | :--- | :--- | :--- | :--- | :--- |",
+            "| Finding ID | State | Verification | Reviewer | CWE | Location | Title |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
         ]
         for f in findings:
+            ver_lvl = f.get("verification_level") or "-"
             rev = "-"
             if f.get("reviewer_concurs") is True:
                 rev = "CONCURS"
             elif f.get("reviewer_concurs") is False:
                 rev = "DOES NOT CONCUR"
             lines.append(
-                f"| `{f['finding_id']}` | `{f['state']}` | `{rev}` | `{f.get('cwe') or '-'}` | "
+                f"| `{f['finding_id']}` | `{f['state']}` | `{ver_lvl}` | `{rev}` | `{f.get('cwe') or '-'}` | "
                 f"`{f['file_path']}:{f['line_start']}` | {f['title']} |"
             )
         if iac_findings:
