@@ -62,7 +62,7 @@ jobs:
       - name: Audit runtime dependencies (pip-audit)
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         shell: bash
-        run: pip-audit --strict --skip-editable || echo "pip-audit advisory check completed"
+        run: pip-audit --strict --skip-editable
       - name: Run full pytest with coverage gate and adversarial safety suite
         shell: bash
         run: pytest -v --cov=jamie --cov-report=term-missing --cov-fail-under=70
