@@ -301,6 +301,7 @@ def _check_attr_call(node: ast.Call, scope: ast.AST, rel: str, lineno: int) -> S
 
 def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
     """Scan Python files under `repo_root` for common high-risk AST patterns."""
+    from jamie.agents.ast_taint import find_interprocedural_findings
     from jamie.agents.sast_rules import run_registered_rules
 
     findings: list[StaticFinding] = []
@@ -311,7 +312,8 @@ def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
             continue
         rel = py_file.relative_to(repo_root).as_posix()
 
-        for node, scope in _iter_calls_with_scope(tree):
+        calls_with_scope = _iter_calls_with_scope(tree)
+        for node, scope in calls_with_scope:
             lineno = getattr(node, "lineno", 1)
             hit = _check_name_call(node, scope, rel, lineno)
             if hit is not None:
@@ -321,6 +323,18 @@ def scan_python_ast_sast(repo_root: Path) -> list[StaticFinding]:
             if attr_hit is not None:
                 findings.append(attr_hit)
 
+        findings.extend(
+            find_interprocedural_findings(
+                tree=tree,
+                rel=rel,
+                calls_with_scope=calls_with_scope,
+                finding_cls=StaticFinding,
+                is_dynamic_path=_is_dynamic_path_expr,
+                is_basename_sanitized=_is_basename_sanitized,
+                scope_has_path_guard=_scope_has_path_guard,
+                has_shell_true=_has_shell_true,
+            )
+        )
         findings.extend(run_registered_rules(rel, tree, StaticFinding))
         for idx, sf in enumerate(findings):
             if sf.file_path == rel and not sf.function_name:
